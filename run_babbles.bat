@@ -1,5 +1,6 @@
 @echo off
 title Babbles Speech App Launcher
+mode con: cols=64 lines=19
 cls
 
 :: Check for Administrator privileges
