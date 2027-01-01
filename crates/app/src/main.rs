@@ -445,15 +445,31 @@ fn engine_thread(
                     && !pcm16k.is_empty()
                 {
                     if let Some((session_id, ref mut session)) = active {
+                        let chunk_peak = pcm16k.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+                        let chunk_rms = (pcm16k.iter().map(|&s| (s * s) as f64).sum::<f64>()
+                            / pcm16k.len() as f64)
+                            .sqrt() as f32;
                         if let Some(level) = meter.push(&pcm16k)
                             && level > 0.05
                         {
                             let _ = tx.send(EngineOut::SpeechActivity { session_id });
                         }
+                        if chunk_peak > 0.99 {
+                            eprintln!(
+                                "[babbles] s{session_id} audio clip warning: rms={chunk_rms:.3} peak={chunk_peak:.3} dropped={}",
+                                consumer.dropped_samples()
+                            );
+                        }
                         for ev in session.push(&pcm16k) {
                             if let EngineEvent::Commit(words) = ev {
                                 let text = join_words(&words);
                                 if !text.is_empty() {
+                                    eprintln!(
+                                        "[babbles] s{session_id} commit: {} words, {} chars, rms={chunk_rms:.3}, peak={chunk_peak:.3}, dropped={}",
+                                        words.len(),
+                                        text.chars().count(),
+                                        consumer.dropped_samples()
+                                    );
                                     let _ = tx.send(EngineOut::PauseCommit { session_id, text });
                                 }
                             }

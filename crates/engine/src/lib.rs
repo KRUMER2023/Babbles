@@ -118,7 +118,8 @@ fn map_event(ev: tinyasr::Event) -> Option<EngineEvent> {
 }
 
 /// Join recognized words with spaces unless `join` is set.
-/// Strips any CR/LF characters so output never contains newlines.
+/// Strips any CR/LF characters so output never contains newlines, and
+/// collapses runaway repeated punctuation (e.g. `.....` or `?????`).
 pub fn join_words(words: &[Word]) -> String {
     let mut out = String::new();
     for w in words {
@@ -131,6 +132,27 @@ pub fn join_words(words: &[Word]) -> String {
             out.push(' ');
         }
         out.push_str(trimmed);
+    }
+    collapse_runaway_punctuation(&out)
+}
+
+fn collapse_runaway_punctuation(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev: Option<char> = None;
+    let mut run = 0_usize;
+    for ch in s.chars() {
+        let is_repeat_punct = matches!(ch, '.' | '?' | '!' | ',');
+        if is_repeat_punct && prev == Some(ch) {
+            run += 1;
+            let limit = if ch == '.' { 3 } else { 1 };
+            if run >= limit {
+                continue;
+            }
+        } else {
+            prev = Some(ch);
+            run = 0;
+        }
+        out.push(ch);
     }
     out
 }
@@ -163,5 +185,15 @@ mod tests {
     fn skips_empty_words() {
         let words = vec![word("   ", false), word("Rust", false), word("", true)];
         assert_eq!(join_words(&words), "Rust");
+    }
+
+    #[test]
+    fn collapses_runaway_punctuation() {
+        let words = vec![
+            word("Hello,?????????????", false),
+            word("We", false),
+            word("....................", false),
+        ];
+        assert_eq!(join_words(&words), "Hello,? We ...");
     }
 }
