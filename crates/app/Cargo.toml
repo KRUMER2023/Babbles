@@ -3,3 +3,9 @@ name = "babbles-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+babbles-audio = { path = "../audio" }
+babbles-core = { path = "../core" }
+babbles-engine = { path = "../engine" }
+babbles-platform = { path = "../platform" }
