@@ -13,6 +13,14 @@ pub struct Config {
     pub engine: EngineConfig,
     pub toggle: ToggleConfig,
     pub glossary: GlossaryConfig,
+    pub ui: UiConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// When true, the recording pill uses a single steady level bar instead of animated bars.
+    pub reduced_motion: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
