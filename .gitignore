@@ -1,54 +1,7 @@
 #  Virtual Environment 
 .venv/
-venv/
-env/
-ENV/
 
 #  Python 
 __pycache__/
-*.py[cod]
-*$py.class
-*.pyo
-*.pyd
-*.pyc
-*.egg
-*.egg-info/
-dist/
-build/
-*.whl
-.eggs/
 
-#  Whisper Model Cache 
-# faster-whisper downloads models here
-models/models--Systran--faster-whisper-base
-models/models--Systran--faster-whisper-small
-*.bin
-
-#  Config Secrets (API keys, if any) 
-.env
-secrets.json
-.agents
-
-#  Logs 
-*.log
-logs/
-
-#  OS 
-.DS_Store
-Thumbs.db
-desktop.ini
-
-#  IDEs & Editors 
-.idea/
-.vscode/
-*.sublime-project
-*.sublime-workspace
-
-#  Pytest / Coverage 
-.pytest_cache/
-.coverage
-htmlcov/
-
-# temporary
-models1.rar
-Babbles_Application_Setup.zip
+.agents/
