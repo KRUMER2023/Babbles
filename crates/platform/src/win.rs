@@ -258,36 +258,42 @@ fn wait_for_modifiers_released(timeout: Duration) {
 
 fn send_unicode_string(text: &str) -> bool {
     let units: Vec<u16> = text.encode_utf16().collect();
-    let mut inputs = Vec::with_capacity(units.len() * 2);
+    // Send one key-down/key-up pair at a time so Windows 11 apps (e.g. Notepad)
+    // do not coalesce bursts or auto-repeat stuck Unicode characters.
     for u in units {
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: u,
-                    dwFlags: KEYEVENTF_UNICODE,
-                    time: 0,
-                    dwExtraInfo: 0,
+        let pair = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: u,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
                 },
             },
-        });
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: u,
-                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: u,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
                 },
             },
-        });
+        ];
+        // SAFETY: `pair` is a fixed-size initialized array of `INPUT` structs.
+        let sent = unsafe { SendInput(&pair, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != pair.len() {
+            return false;
+        }
     }
-    // SAFETY: `inputs` is a contiguous slice of initialized `INPUT` structs.
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    sent as usize == inputs.len()
+    true
 }
 
 fn send_ctrl_v() -> bool {
