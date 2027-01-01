@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use babbles_audio::{CaptureStream, LevelMeter, MonoResampler, PreRollBuffer, list_input_devices};
 use babbles_core::{
-    Config, ControllerCommand, ControllerEvent, LoadOutcome, SessionController, load_config,
+    Config, ControllerCommand, ControllerEvent, LoadOutcome, PillVisual, SessionController,
+    load_config, save_config_atomic,
 };
 use babbles_engine::{EngineEvent, EngineModels, EngineSession, join_words};
 use babbles_platform::HotkeyEvent;
@@ -23,18 +24,22 @@ use babbles_platform::Shortcut;
 #[cfg(windows)]
 use babbles_platform::InsertResult;
 #[cfg(windows)]
+use babbles_platform::overlay::{PillOverlay, PillState, UiAction};
+#[cfg(windows)]
 use babbles_platform::win::{WindowsHotkey, foreground_window, insert_text};
 
 enum EngineMsg {
     Start { session_id: u64 },
     Stop { session_id: u64 },
     Cancel { session_id: u64 },
+    SetPaused(bool),
     Shutdown,
 }
 
 enum EngineOut {
     SpeechActivity {
         session_id: u64,
+        level: f32,
     },
     PauseCommit {
         session_id: u64,
@@ -117,7 +122,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
+fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
     let t_start = Instant::now();
     let now_ms = || t_start.elapsed().as_millis() as u64;
 
@@ -149,6 +154,9 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
 
     let (hotkey, hk_rx) =
         WindowsHotkey::start(ptt, toggle, command).expect("failed to install keyboard hook");
+
+    let (pill, ui_rx) =
+        PillOverlay::spawn(cfg.ui.reduced_motion).expect("failed to start floating pill overlay");
 
     let (eng_tx, eng_rx) = mpsc::channel::<EngineMsg>();
     let (eng_out_tx, eng_out_rx) = mpsc::channel::<EngineOut>();
@@ -189,31 +197,104 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         .expect("failed to spawn output thread");
 
     let mut ctrl = SessionController::new(cfg.toggle.silence_timeout_s * 1000);
+    let mut paused = false;
+    let mut pill_reset_at: Option<Instant> = None;
+    let mut last_target_hwnd = 0_u64;
     eprintln!(
-        "[babbles] running (headless). Hold {} (PTT), press {} (Toggle), Esc (Cancel). Ctrl+C to quit.",
+        "[babbles] running with pill & tray. Hold {} (PTT), press {} (Toggle), Esc (Cancel).",
         cfg.hotkeys.push_to_talk, cfg.hotkeys.toggle
     );
 
     loop {
         hotkey.set_session_active(ctrl.is_active());
 
+        if let Some(when) = pill_reset_at
+            && Instant::now() >= when
+        {
+            pill.set_state(PillState::Idle);
+            pill.set_level(0.0);
+            pill_reset_at = None;
+        }
+
+        while let Ok(action) = ui_rx.try_recv() {
+            match action {
+                UiAction::ToggleListen if !paused => {
+                    let target = if ctrl.is_active() {
+                        last_target_hwnd
+                    } else {
+                        foreground_window()
+                    };
+                    let cmds = ctrl.handle(ControllerEvent::TogglePressed {
+                        now_ms: now_ms(),
+                        target_window: target,
+                        is_repeat: false,
+                    });
+                    dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
+                }
+                UiAction::Cancel => {
+                    let cmds = ctrl.handle(ControllerEvent::EscPressed);
+                    dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
+                }
+                UiAction::CopyLast => {
+                    if let Some(text) = ctrl.last_dictation() {
+                        let _ = babbles_platform::win::copy_to_clipboard(text);
+                        eprintln!("[babbles] copied last dictation to clipboard");
+                    }
+                    pill.set_state(PillState::Success);
+                    pill_reset_at = Some(Instant::now() + Duration::from_millis(900));
+                }
+                UiAction::TogglePause => {
+                    paused = !paused;
+                    pill.set_paused(paused);
+                    let _ = eng_tx.send(EngineMsg::SetPaused(paused));
+                    if paused {
+                        let cmds = ctrl.handle(ControllerEvent::EscPressed);
+                        dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
+                        eprintln!("[babbles] paused (mic released)");
+                    } else {
+                        eprintln!("[babbles] resumed");
+                    }
+                }
+                UiAction::ToggleReducedMotion => {
+                    cfg.ui.reduced_motion = !cfg.ui.reduced_motion;
+                    pill.set_reduced_motion(cfg.ui.reduced_motion);
+                    let _ = save_config_atomic(&config_path(), &cfg);
+                    eprintln!("[babbles] reduced_motion={}", cfg.ui.reduced_motion);
+                }
+                UiAction::Quit => {
+                    let _ = eng_tx.send(EngineMsg::Shutdown);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         while let Ok(ev) = hk_rx.try_recv() {
+            if paused {
+                continue;
+            }
             let cmds = match ev {
-                HotkeyEvent::PttDown => ctrl.handle(ControllerEvent::PttDown {
-                    now_ms: now_ms(),
-                    target_window: foreground_window(),
-                    is_repeat: false,
-                }),
+                HotkeyEvent::PttDown => {
+                    last_target_hwnd = foreground_window();
+                    ctrl.handle(ControllerEvent::PttDown {
+                        now_ms: now_ms(),
+                        target_window: last_target_hwnd,
+                        is_repeat: false,
+                    })
+                }
                 HotkeyEvent::PttUp => ctrl.handle(ControllerEvent::PttUp { now_ms: now_ms() }),
-                HotkeyEvent::ToggleDown => ctrl.handle(ControllerEvent::TogglePressed {
-                    now_ms: now_ms(),
-                    target_window: foreground_window(),
-                    is_repeat: false,
-                }),
+                HotkeyEvent::ToggleDown => {
+                    last_target_hwnd = foreground_window();
+                    ctrl.handle(ControllerEvent::TogglePressed {
+                        now_ms: now_ms(),
+                        target_window: last_target_hwnd,
+                        is_repeat: false,
+                    })
+                }
                 HotkeyEvent::Esc => ctrl.handle(ControllerEvent::EscPressed),
                 HotkeyEvent::CommandDown => Vec::new(),
             };
-            dispatch_commands(cmds, &eng_tx, &ins_tx);
+            dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
         }
 
         while let Ok(ev) = eng_out_rx.try_recv() {
@@ -226,11 +307,17 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     eprintln!("[babbles] mic active: \"{name}\" ({sample_rate} Hz, {channels} ch)");
                     Vec::new()
                 }
-                EngineOut::SpeechActivity { session_id } => {
-                    ctrl.handle(ControllerEvent::SpeechActivity {
-                        session_id,
-                        now_ms: now_ms(),
-                    })
+                EngineOut::SpeechActivity { session_id, level } => {
+                    pill.set_level(level);
+                    if level > 0.05 {
+                        pill.set_state(PillState::Recording);
+                        ctrl.handle(ControllerEvent::SpeechActivity {
+                            session_id,
+                            now_ms: now_ms(),
+                        })
+                    } else {
+                        Vec::new()
+                    }
                 }
                 EngineOut::PauseCommit { session_id, text } => {
                     ctrl.handle(ControllerEvent::PauseCommit { session_id, text })
@@ -244,10 +331,12 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                 }
                 EngineOut::DeviceError(err) => {
                     eprintln!("[babbles] audio error: {err}");
+                    pill.set_state(PillState::Failure);
+                    pill_reset_at = Some(Instant::now() + Duration::from_secs(3));
                     Vec::new()
                 }
             };
-            dispatch_commands(cmds, &eng_tx, &ins_tx);
+            dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
         }
 
         while let Ok(InsertOut::Done {
@@ -259,17 +348,14 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                 session_id,
                 success,
             });
-            dispatch_commands(cmds, &eng_tx, &ins_tx);
+            dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
         }
 
         let cmds = ctrl.handle(ControllerEvent::Tick { now_ms: now_ms() });
-        dispatch_commands(cmds, &eng_tx, &ins_tx);
+        dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
 
         thread::sleep(Duration::from_millis(10));
     }
-
-    #[allow(unreachable_code)]
-    let _ = eng_tx.send(EngineMsg::Shutdown);
 }
 
 #[cfg(windows)]
@@ -277,11 +363,14 @@ fn dispatch_commands(
     cmds: Vec<ControllerCommand>,
     eng_tx: &mpsc::Sender<EngineMsg>,
     ins_tx: &mpsc::Sender<(u64, String, u64)>,
+    pill: &PillOverlay,
+    pill_reset_at: &mut Option<Instant>,
 ) {
     for cmd in cmds {
         match cmd {
             ControllerCommand::StartEngineSession { session_id, mode } => {
                 eprintln!("[babbles] s{session_id} start ({mode:?})");
+                *pill_reset_at = None;
                 let _ = eng_tx.send(EngineMsg::Start { session_id });
             }
             ControllerCommand::StopEngineSession { session_id } => {
@@ -302,11 +391,28 @@ fn dispatch_commands(
             ControllerCommand::KeepForCopy { text: _ } => {
                 eprintln!("[babbles] text kept in memory for Copy");
             }
-            ControllerCommand::ShowPill { state } => {
-                eprintln!("[babbles] pill -> {state:?}");
-            }
+            ControllerCommand::ShowPill { state } => match state {
+                PillVisual::ListeningSilent => {
+                    *pill_reset_at = None;
+                    pill.set_state(PillState::Silent);
+                }
+                PillVisual::Finalizing => {
+                    *pill_reset_at = None;
+                    pill.set_state(PillState::Processing);
+                }
+                PillVisual::Inserted => {
+                    pill.set_state(PillState::Success);
+                    *pill_reset_at = Some(Instant::now() + Duration::from_millis(1100));
+                }
+                PillVisual::NothingHeard | PillVisual::CopyAvailable => {
+                    pill.set_state(PillState::Failure);
+                    *pill_reset_at = Some(Instant::now() + Duration::from_secs(3));
+                }
+            },
             ControllerCommand::HidePill => {
-                eprintln!("[babbles] pill -> hidden");
+                *pill_reset_at = None;
+                pill.set_state(PillState::Idle);
+                pill.set_level(0.0);
             }
             ControllerCommand::NotifyNothingHeard => {
                 eprintln!("[babbles] nothing heard");
@@ -358,7 +464,7 @@ fn engine_thread(
         let mut active: Option<(u64, EngineSession<'_>)> = None;
 
         // Keep microphone armed with pre-roll while running; reconnect on device loss.
-        loop {
+        'stream: loop {
             if let Some(warn) = capture.take_warning() {
                 eprintln!("[babbles] audio warning: {warn}");
             }
@@ -435,6 +541,20 @@ fn engine_thread(
                             active = None;
                         }
                     }
+                    EngineMsg::SetPaused(is_paused) => {
+                        if is_paused {
+                            // Drop outer capture stream so mic is completely released while paused.
+                            drop(capture);
+                            loop {
+                                match rx.recv() {
+                                    Ok(EngineMsg::SetPaused(false)) => break,
+                                    Ok(EngineMsg::Shutdown) | Err(_) => return,
+                                    _ => {}
+                                }
+                            }
+                            break 'stream;
+                        }
+                    }
                     EngineMsg::Shutdown => return,
                 }
             }
@@ -449,10 +569,8 @@ fn engine_thread(
                         let chunk_rms = (pcm16k.iter().map(|&s| (s * s) as f64).sum::<f64>()
                             / pcm16k.len() as f64)
                             .sqrt() as f32;
-                        if let Some(level) = meter.push(&pcm16k)
-                            && level > 0.05
-                        {
-                            let _ = tx.send(EngineOut::SpeechActivity { session_id });
+                        if let Some(level) = meter.push(&pcm16k) {
+                            let _ = tx.send(EngineOut::SpeechActivity { session_id, level });
                         }
                         if chunk_peak > 0.99 {
                             eprintln!(

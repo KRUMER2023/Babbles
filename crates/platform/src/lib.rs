@@ -1,7 +1,9 @@
-//! OS-specific hotkeys, text insertion, focus checking, and clipboard.
+//! OS-specific hotkeys, text insertion, focus checking, clipboard, and overlay/tray.
 //!
 //! All `unsafe` code is confined to this crate with `SAFETY:` comments.
 
+#[cfg(windows)]
+pub mod overlay;
 pub mod shortcut;
 #[cfg(windows)]
 pub mod win;

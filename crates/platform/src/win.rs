@@ -396,6 +396,11 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// Public helper to copy text to the Windows clipboard (used by Copy action).
+pub fn copy_to_clipboard(text: &str) -> bool {
+    write_clipboard_text(text)
+}
+
 fn write_clipboard_text(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = wide.len() * std::mem::size_of::<u16>();

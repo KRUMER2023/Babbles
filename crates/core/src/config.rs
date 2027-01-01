@@ -68,7 +68,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
-            model: "en-es-it-pt".to_string(),
+            model: "en-ru-uk".to_string(),
             threads: 2,
             beam: 4,
         }
