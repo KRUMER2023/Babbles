@@ -4,19 +4,27 @@
 //! The callback only converts samples to mono `f32` and pushes into `rtrb`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, Error, Sample, SampleFormat, Stream, StreamConfig};
+use cpal::{Device, Error, ErrorKind, Sample, SampleFormat, Stream, StreamConfig};
 
 use crate::ring::{AudioConsumer, AudioProducer, create_ring};
+
+/// Error code stored atomically by the `cpal` error callback.
+/// Avoids locking, allocating, or logging inside the audio callback.
+const ERR_NONE: u8 = 0;
+const ERR_DEVICE_NOT_AVAILABLE: u8 = 1;
+const ERR_STREAM_INVALIDATED: u8 = 2;
+const ERR_BUFFER_UNDERRUN_OR_BACKEND: u8 = 3;
 
 /// Active microphone capture stream.
 pub struct CaptureStream {
     _stream: Stream,
+    device_name: String,
     sample_rate: u32,
     channels: u16,
-    device_lost: Arc<AtomicBool>,
+    error_code: Arc<AtomicU8>,
 }
 
 impl CaptureStream {
@@ -24,21 +32,32 @@ impl CaptureStream {
     pub fn open(device_name: Option<&str>) -> Result<(Self, AudioConsumer), String> {
         let host = cpal::default_host();
         let device = select_input_device(&host, device_name)?;
+        let resolved_name = device
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| "unknown device".to_string());
         let supported = device
             .default_input_config()
-            .map_err(|e| format!("no default input config: {e}"))?;
+            .map_err(|e| format!("no default input config for '{resolved_name}': {e}"))?;
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let sample_rate = config.sample_rate;
         let channels = config.channels;
 
         let (producer, consumer) = create_ring(sample_rate);
-        let device_lost = Arc::new(AtomicBool::new(false));
-        let lost_flag = Arc::clone(&device_lost);
+        let error_code = Arc::new(AtomicU8::new(ERR_NONE));
+        let err_flag = Arc::clone(&error_code);
 
-        let err_fn = move |_err| {
+        let err_fn = move |err: Error| {
             // No logging or allocation in audio callback context.
-            lost_flag.store(true, Ordering::Relaxed);
+            let code = match err.kind() {
+                // Informational: stream was automatically rerouted and stays active.
+                ErrorKind::DeviceChanged => return,
+                ErrorKind::DeviceNotAvailable => ERR_DEVICE_NOT_AVAILABLE,
+                ErrorKind::StreamInvalidated => ERR_STREAM_INVALIDATED,
+                _ => ERR_BUFFER_UNDERRUN_OR_BACKEND,
+            };
+            err_flag.store(code, Ordering::Relaxed);
         };
 
         let stream = match sample_format {
@@ -56,12 +75,18 @@ impl CaptureStream {
         Ok((
             Self {
                 _stream: stream,
+                device_name: resolved_name,
                 sample_rate,
                 channels,
-                device_lost,
+                error_code,
             },
             consumer,
         ))
+    }
+
+    /// Name of the opened microphone device.
+    pub fn device_name(&self) -> &str {
+        &self.device_name
     }
 
     /// Native sample rate of the opened microphone.
@@ -74,10 +99,31 @@ impl CaptureStream {
         self.channels
     }
 
-    /// Returns `true` if `cpal` reported a stream/device error.
+    /// Returns `true` if `cpal` reported a fatal stream/device error.
     pub fn is_device_lost(&self) -> bool {
-        self.device_lost.load(Ordering::Relaxed)
+        self.error_code.load(Ordering::Relaxed) != ERR_NONE
     }
+
+    /// Returns a human-readable description of the recorded stream error, if any.
+    pub fn take_error(&self) -> Option<&'static str> {
+        match self.error_code.swap(ERR_NONE, Ordering::Relaxed) {
+            ERR_NONE => None,
+            ERR_DEVICE_NOT_AVAILABLE => Some("device not available"),
+            ERR_STREAM_INVALIDATED => Some("stream invalidated"),
+            _ => Some("audio backend stream error"),
+        }
+    }
+}
+
+/// List available input device names.
+pub fn list_input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    host.input_devices()
+        .map(|devs| {
+            devs.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn select_input_device(host: &cpal::Host, requested: Option<&str>) -> Result<Device, String> {

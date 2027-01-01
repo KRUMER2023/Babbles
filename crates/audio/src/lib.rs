@@ -9,7 +9,7 @@ pub mod preroll;
 pub mod resample;
 pub mod ring;
 
-pub use capture::CaptureStream;
+pub use capture::{CaptureStream, list_input_devices};
 pub use meter::LevelMeter;
 pub use preroll::PreRollBuffer;
 pub use resample::{MonoResampler, TARGET_SAMPLE_RATE};

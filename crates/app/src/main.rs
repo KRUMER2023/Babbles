@@ -12,11 +12,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use babbles_audio::{CaptureStream, LevelMeter, MonoResampler, PreRollBuffer};
+use babbles_audio::{CaptureStream, LevelMeter, MonoResampler, PreRollBuffer, list_input_devices};
 use babbles_core::{
-    Config, ControllerCommand, ControllerEvent, LoadOutcome, Mode, SessionController, load_config,
+    Config, ControllerCommand, ControllerEvent, LoadOutcome, SessionController, load_config,
 };
-use babbles_engine::{EngineEvent, EngineModels, join_words};
+use babbles_engine::{EngineEvent, EngineModels, EngineSession, join_words};
 use babbles_platform::HotkeyEvent;
 use babbles_platform::Shortcut;
 
@@ -26,16 +26,29 @@ use babbles_platform::InsertResult;
 use babbles_platform::win::{WindowsHotkey, foreground_window, insert_text};
 
 enum EngineMsg {
-    Start { session_id: u64, mode: Mode },
+    Start { session_id: u64 },
     Stop { session_id: u64 },
     Cancel { session_id: u64 },
     Shutdown,
 }
 
 enum EngineOut {
-    SpeechActivity { session_id: u64 },
-    PauseCommit { session_id: u64, text: String },
-    FinalText { session_id: u64, text: String },
+    SpeechActivity {
+        session_id: u64,
+    },
+    PauseCommit {
+        session_id: u64,
+        text: String,
+    },
+    FinalText {
+        session_id: u64,
+        text: String,
+    },
+    DeviceReady {
+        name: String,
+        sample_rate: u32,
+        channels: u16,
+    },
     DeviceError(String),
 }
 
@@ -123,6 +136,13 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         cfg.ui.reduced_motion
     );
 
+    let devices = list_input_devices();
+    if devices.is_empty() {
+        eprintln!("[babbles] warning: no input devices detected");
+    } else {
+        eprintln!("[babbles] available mics: {}", devices.join(" | "));
+    }
+
     let ptt = Shortcut::parse(&cfg.hotkeys.push_to_talk).expect("valid push_to_talk hotkey");
     let toggle = Shortcut::parse(&cfg.hotkeys.toggle).expect("valid toggle hotkey");
     let command = Shortcut::parse(&cfg.hotkeys.command).expect("valid command hotkey");
@@ -152,10 +172,13 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         .name("babbles-output".to_string())
         .spawn(move || {
             while let Ok((session_id, text, target_hwnd)) = ins_rx.recv() {
+                let char_count = text.chars().count();
                 let res = insert_text(&text, target_hwnd, false);
                 let success = matches!(res, InsertResult::Inserted);
-                if !success {
-                    eprintln!("[babbles] insert result: {res:?} (kept for Copy)");
+                if success {
+                    eprintln!("[babbles] s{session_id} inserted ({char_count} chars)");
+                } else {
+                    eprintln!("[babbles] s{session_id} insert result: {res:?} (kept for Copy)");
                 }
                 let _ = ins_out_tx.send(InsertOut::Done {
                     session_id,
@@ -167,7 +190,7 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
 
     let mut ctrl = SessionController::new(cfg.toggle.silence_timeout_s * 1000);
     eprintln!(
-        "[babbles] running. Hold {} (PTT), press {} (Toggle), Esc (Cancel). Ctrl+C to quit.",
+        "[babbles] running (headless). Hold {} (PTT), press {} (Toggle), Esc (Cancel). Ctrl+C to quit.",
         cfg.hotkeys.push_to_talk, cfg.hotkeys.toggle
     );
 
@@ -195,6 +218,14 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
 
         while let Ok(ev) = eng_out_rx.try_recv() {
             let cmds = match ev {
+                EngineOut::DeviceReady {
+                    name,
+                    sample_rate,
+                    channels,
+                } => {
+                    eprintln!("[babbles] mic active: \"{name}\" ({sample_rate} Hz, {channels} ch)");
+                    Vec::new()
+                }
                 EngineOut::SpeechActivity { session_id } => {
                     ctrl.handle(ControllerEvent::SpeechActivity {
                         session_id,
@@ -205,6 +236,10 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     ctrl.handle(ControllerEvent::PauseCommit { session_id, text })
                 }
                 EngineOut::FinalText { session_id, text } => {
+                    eprintln!(
+                        "[babbles] s{session_id} finalized ({} chars)",
+                        text.chars().count()
+                    );
                     ctrl.handle(ControllerEvent::FinalText { session_id, text })
                 }
                 EngineOut::DeviceError(err) => {
@@ -247,7 +282,7 @@ fn dispatch_commands(
         match cmd {
             ControllerCommand::StartEngineSession { session_id, mode } => {
                 eprintln!("[babbles] s{session_id} start ({mode:?})");
-                let _ = eng_tx.send(EngineMsg::Start { session_id, mode });
+                let _ = eng_tx.send(EngineMsg::Start { session_id });
             }
             ControllerCommand::StopEngineSession { session_id } => {
                 eprintln!("[babbles] s{session_id} finalizing");
@@ -285,7 +320,7 @@ fn engine_thread(
     models: EngineModels,
     beam: usize,
     glossary: Vec<String>,
-    device_name: Option<String>,
+    mut device_name: Option<String>,
     preroll_ms: u32,
     rx: mpsc::Receiver<EngineMsg>,
     tx: mpsc::Sender<EngineOut>,
@@ -293,67 +328,112 @@ fn engine_thread(
     let mut read_buf = vec![0.0_f32; 4096];
 
     loop {
-        let msg = match rx.recv() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let (session_id, _mode) = match msg {
-            EngineMsg::Start { session_id, mode } => (session_id, mode),
-            EngineMsg::Shutdown => return,
-            _ => continue,
-        };
-
         let (capture, mut consumer) = match CaptureStream::open(device_name.as_deref()) {
             Ok(pair) => pair,
             Err(err) => {
                 let _ = tx.send(EngineOut::DeviceError(err));
-                let _ = tx.send(EngineOut::FinalText {
-                    session_id,
-                    text: String::new(),
-                });
+                device_name = None;
+                thread::sleep(Duration::from_secs(1));
                 continue;
             }
         };
 
-        let mut resampler = match MonoResampler::new(capture.sample_rate()) {
+        let sample_rate = capture.sample_rate();
+        let _ = tx.send(EngineOut::DeviceReady {
+            name: capture.device_name().to_string(),
+            sample_rate,
+            channels: capture.channels(),
+        });
+
+        let mut resampler = match MonoResampler::new(sample_rate) {
             Ok(r) => r,
             Err(err) => {
                 let _ = tx.send(EngineOut::DeviceError(err));
+                thread::sleep(Duration::from_secs(1));
                 continue;
             }
         };
         let mut meter = LevelMeter::new(16_000, -50.0);
         let mut preroll = PreRollBuffer::new(16_000, preroll_ms);
-        let mut session = match models.start_session("en", beam, &glossary) {
-            Ok(s) => s,
-            Err(err) => {
-                let _ = tx.send(EngineOut::DeviceError(err));
-                continue;
+        let mut active: Option<(u64, EngineSession<'_>)> = None;
+
+        // Keep microphone armed with pre-roll while running; reconnect on device loss.
+        loop {
+            if let Some(err) = capture.take_error() {
+                let _ = tx.send(EngineOut::DeviceError(err.to_string()));
+                if let Some((sid, session)) = active.take() {
+                    let tail = finish_session_text(session);
+                    let _ = tx.send(EngineOut::FinalText {
+                        session_id: sid,
+                        text: tail,
+                    });
+                }
+                device_name = None;
+                thread::sleep(Duration::from_millis(500));
+                break;
             }
-        };
 
-        let mut finish_requested = false;
-        let mut cancelled = false;
-
-        while !finish_requested && !cancelled {
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
-                    EngineMsg::Stop { session_id: id } if id == session_id => {
-                        finish_requested = true;
+                    EngineMsg::Start { session_id, .. } => {
+                        match models.start_session("en", beam, &glossary) {
+                            Ok(mut session) => {
+                                let pre = preroll.drain();
+                                if !pre.is_empty() {
+                                    for ev in session.push(&pre) {
+                                        if let EngineEvent::Commit(words) = ev {
+                                            let text = join_words(&words);
+                                            if !text.is_empty() {
+                                                let _ = tx.send(EngineOut::PauseCommit {
+                                                    session_id,
+                                                    text,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                                active = Some((session_id, session));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(EngineOut::DeviceError(err));
+                                let _ = tx.send(EngineOut::FinalText {
+                                    session_id,
+                                    text: String::new(),
+                                });
+                            }
+                        }
                     }
-                    EngineMsg::Cancel { session_id: id } if id == session_id => {
-                        cancelled = true;
+                    EngineMsg::Stop { session_id } => {
+                        if let Some((cur_id, mut session)) = active.take()
+                            && cur_id == session_id
+                        {
+                            // Drain any remaining captured audio before finishing.
+                            let n = consumer.pop_into(&mut read_buf);
+                            if n > 0
+                                && let Ok(pcm16k) = resampler.push(&read_buf[..n])
+                                && !pcm16k.is_empty()
+                            {
+                                for ev in session.push(&pcm16k) {
+                                    if let EngineEvent::Commit(words) = ev {
+                                        let text = join_words(&words);
+                                        if !text.is_empty() {
+                                            let _ = tx
+                                                .send(EngineOut::PauseCommit { session_id, text });
+                                        }
+                                    }
+                                }
+                            }
+                            let text = finish_session_text(session);
+                            let _ = tx.send(EngineOut::FinalText { session_id, text });
+                        }
+                    }
+                    EngineMsg::Cancel { session_id } => {
+                        if active.as_ref().is_some_and(|(id, _)| *id == session_id) {
+                            active = None;
+                        }
                     }
                     EngineMsg::Shutdown => return,
-                    _ => {}
                 }
-            }
-
-            if capture.is_device_lost() {
-                let _ = tx.send(EngineOut::DeviceError(
-                    "microphone disconnected".to_string(),
-                ));
-                finish_requested = true;
             }
 
             let n = consumer.pop_into(&mut read_buf);
@@ -361,55 +441,41 @@ fn engine_thread(
                 if let Ok(pcm16k) = resampler.push(&read_buf[..n])
                     && !pcm16k.is_empty()
                 {
-                    preroll.push(&pcm16k);
-                    if let Some(level) = meter.push(&pcm16k)
-                        && level > 0.05
-                    {
-                        let _ = tx.send(EngineOut::SpeechActivity { session_id });
-                    }
-                    for ev in session.push(&pcm16k) {
-                        if let EngineEvent::Commit(words) = ev {
-                            let text = join_words(&words);
-                            if !text.is_empty() {
-                                let _ = tx.send(EngineOut::PauseCommit { session_id, text });
+                    if let Some((session_id, ref mut session)) = active {
+                        if let Some(level) = meter.push(&pcm16k)
+                            && level > 0.05
+                        {
+                            let _ = tx.send(EngineOut::SpeechActivity { session_id });
+                        }
+                        for ev in session.push(&pcm16k) {
+                            if let EngineEvent::Commit(words) = ev {
+                                let text = join_words(&words);
+                                if !text.is_empty() {
+                                    let _ = tx.send(EngineOut::PauseCommit { session_id, text });
+                                }
                             }
                         }
+                    } else {
+                        preroll.push(&pcm16k);
                     }
                 }
             } else {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+}
 
-        if !cancelled {
-            // Drain any final buffered samples before finishing.
-            let n = consumer.pop_into(&mut read_buf);
-            if n > 0
-                && let Ok(pcm16k) = resampler.push(&read_buf[..n])
-                && !pcm16k.is_empty()
-            {
-                for ev in session.push(&pcm16k) {
-                    if let EngineEvent::Commit(words) = ev {
-                        let text = join_words(&words);
-                        if !text.is_empty() {
-                            let _ = tx.send(EngineOut::PauseCommit { session_id, text });
-                        }
-                    }
-                }
+#[cfg(windows)]
+fn finish_session_text(session: EngineSession<'_>) -> String {
+    let mut parts = Vec::new();
+    for ev in session.finish() {
+        if let EngineEvent::Commit(words) = ev {
+            let text = join_words(&words);
+            if !text.is_empty() {
+                parts.push(text);
             }
-            let mut final_parts = Vec::new();
-            for ev in session.finish() {
-                if let EngineEvent::Commit(words) = ev {
-                    let text = join_words(&words);
-                    if !text.is_empty() {
-                        final_parts.push(text);
-                    }
-                }
-            }
-            let _ = tx.send(EngineOut::FinalText {
-                session_id,
-                text: final_parts.join(" "),
-            });
         }
     }
+    parts.join(" ")
 }
