@@ -155,8 +155,8 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
     let (hotkey, hk_rx) =
         WindowsHotkey::start(ptt, toggle, command).expect("failed to install keyboard hook");
 
-    let (pill, ui_rx) =
-        PillOverlay::spawn(cfg.ui.reduced_motion).expect("failed to start floating pill overlay");
+    let (pill, ui_rx) = PillOverlay::spawn(cfg.ui.reduced_motion, cfg.ui.show_pill)
+        .expect("failed to start floating pill overlay");
 
     let (eng_tx, eng_rx) = mpsc::channel::<EngineMsg>();
     let (eng_out_tx, eng_out_rx) = mpsc::channel::<EngineOut>();
@@ -254,6 +254,12 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     } else {
                         eprintln!("[babbles] resumed");
                     }
+                }
+                UiAction::ToggleShowPill => {
+                    cfg.ui.show_pill = !cfg.ui.show_pill;
+                    pill.set_show_pill(cfg.ui.show_pill);
+                    let _ = save_config_atomic(&config_path(), &cfg);
+                    eprintln!("[babbles] show_pill={}", cfg.ui.show_pill);
                 }
                 UiAction::ToggleReducedMotion => {
                     cfg.ui.reduced_motion = !cfg.ui.reduced_motion;

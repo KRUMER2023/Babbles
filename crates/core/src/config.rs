@@ -16,11 +16,22 @@ pub struct Config {
     pub ui: UiConfig,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     /// When true, the recording pill uses a single steady level bar instead of animated bars.
     pub reduced_motion: bool,
+    /// When false, the floating recording pill window is hidden (tray & hotkeys still work).
+    pub show_pill: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            reduced_motion: false,
+            show_pill: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

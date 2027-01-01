@@ -1,15 +1,10 @@
 //! Native Windows floating recording pill (`WS_EX_NOACTIVATE | WS_EX_LAYERED`)
 //! and system tray icon (`Shell_NotifyIconW`).
 //!
-//! Renders the approved pill design with 32-bit premultiplied-alpha pixels via
-//! `UpdateLayeredWindow`:
-//! - Idle: compact rounded dark dash (subtle running indicator)
-//! - Hover on Idle: widens to show still equal-height bars; click toggles listening
-//! - Silent: red dot + still equal-height bars
-//! - Speaking: red dot + 9 smooth animated vertical bars (or steady bar if reduced motion)
-//! - Processing: blue spinning arc + dim dots + cancel `×`
-//! - Failure / Copy: amber warning icon + dim dots + clickable `Copy`
-//! - Success: green checkmark + dim dots
+//! Optimized for low CPU and zero per-frame GDI allocations:
+//! - Reuses a single persistent `CreateDIBSection` + compatible DC across all frames.
+//! - Skips repaints while idle & settled (near 0% idle CPU).
+//! - Supports hiding the pill completely via `set_visible(false)` (`SW_HIDE`).
 //!
 //! All `unsafe` code is confined to this module with `SAFETY:` comments.
 
@@ -21,8 +16,8 @@ use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
+    HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
@@ -32,10 +27,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     GetCursorPos, GetMessageW, GetSystemMetrics, IDC_ARROW, IDI_APPLICATION, KillTimer,
     LoadCursorW, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostQuitMessage,
-    RegisterClassW, SM_CXSCREEN, SW_SHOWNOACTIVATE, SetForegroundWindow, SetTimer, ShowWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, ULW_ALPHA,
-    UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassW, SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow, SetTimer,
+    ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage,
+    ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -45,7 +40,8 @@ const TIMER_ID: usize = 1;
 const MENU_PAUSE: u32 = 1001;
 const MENU_COPY_LAST: u32 = 1002;
 const MENU_REDUCED_MOTION: u32 = 1003;
-const MENU_QUIT: u32 = 1004;
+const MENU_SHOW_PILL: u32 = 1004;
+const MENU_QUIT: u32 = 1005;
 
 const CANVAS_W: i32 = 212;
 const CANVAS_H: i32 = 44;
@@ -83,6 +79,7 @@ pub enum UiAction {
     CopyLast,
     TogglePause,
     ToggleReducedMotion,
+    ToggleShowPill,
     Quit,
 }
 
@@ -90,14 +87,18 @@ struct SharedUi {
     state: AtomicU8,
     level_bits: AtomicU32,
     reduced_motion: AtomicBool,
+    show_pill: AtomicBool,
     paused: AtomicBool,
+    dirty: AtomicBool,
 }
 
 static SHARED: SharedUi = SharedUi {
     state: AtomicU8::new(PillState::Idle as u8),
     level_bits: AtomicU32::new(0),
     reduced_motion: AtomicBool::new(false),
+    show_pill: AtomicBool::new(true),
     paused: AtomicBool::new(false),
+    dirty: AtomicBool::new(true),
 };
 
 /// Handle controlling the native floating pill overlay and tray icon.
@@ -107,14 +108,19 @@ pub struct PillOverlay {
 
 impl PillOverlay {
     /// Spawn the floating pill and system tray icon on a dedicated UI thread.
-    pub fn spawn(reduced_motion: bool) -> Result<(Self, mpsc::Receiver<UiAction>), String> {
+    pub fn spawn(
+        reduced_motion: bool,
+        show_pill: bool,
+    ) -> Result<(Self, mpsc::Receiver<UiAction>), String> {
         SHARED
             .reduced_motion
             .store(reduced_motion, Ordering::Relaxed);
+        SHARED.show_pill.store(show_pill, Ordering::Relaxed);
         SHARED.state.store(PillState::Idle as u8, Ordering::Relaxed);
         SHARED
             .level_bits
             .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        SHARED.dirty.store(true, Ordering::Relaxed);
 
         let (tx, rx) = mpsc::channel();
         let handle = thread::Builder::new()
@@ -126,21 +132,126 @@ impl PillOverlay {
     }
 
     pub fn set_state(&self, state: PillState) {
-        SHARED.state.store(state as u8, Ordering::Relaxed);
+        if SHARED.state.swap(state as u8, Ordering::Relaxed) != state as u8 {
+            SHARED.dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn set_level(&self, level: f32) {
+        let clamped = level.clamp(0.0, 1.0);
         SHARED
             .level_bits
-            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+            .store(clamped.to_bits(), Ordering::Relaxed);
+        SHARED.dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn set_reduced_motion(&self, enabled: bool) {
         SHARED.reduced_motion.store(enabled, Ordering::Relaxed);
+        SHARED.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_show_pill(&self, show: bool) {
+        SHARED.show_pill.store(show, Ordering::Relaxed);
+        SHARED.dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn set_paused(&self, paused: bool) {
         SHARED.paused.store(paused, Ordering::Relaxed);
+        SHARED.dirty.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Persistent GDI resources reused across frames (zero per-frame alloc/free).
+struct GdiSurface {
+    screen_dc: HDC,
+    mem_dc: HDC,
+    hbmp: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut u32,
+}
+
+impl GdiSurface {
+    unsafe fn new() -> Option<Self> {
+        // SAFETY: Allocates one top-down 32-bit BGRA DIB section owned until Drop.
+        unsafe {
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: CANVAS_W,
+                    biHeight: -CANVAS_H,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut raw_bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let hbmp = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut raw_bits, None, 0)
+                .ok()?;
+            if raw_bits.is_null() {
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                return None;
+            }
+            let old_obj = SelectObject(mem_dc, hbmp.into());
+            Some(Self {
+                screen_dc,
+                mem_dc,
+                hbmp,
+                old_obj,
+                bits: raw_bits as *mut u32,
+            })
+        }
+    }
+
+    fn pixels_mut(&mut self) -> &mut [u32] {
+        // SAFETY: `self.bits` points to `CANVAS_W * CANVAS_H` initialized u32 pixels
+        // for the entire lifetime of `GdiSurface`.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (CANVAS_W * CANVAS_H) as usize) }
+    }
+
+    unsafe fn present(&self, hwnd: HWND) {
+        let size = SIZE {
+            cx: CANVAS_W,
+            cy: CANVAS_H,
+        };
+        let src_pt = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // SAFETY: Valid layered HWND and persistent compatible DC/DIB owned by self.
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                Some(self.screen_dc),
+                None,
+                Some(&size),
+                Some(self.mem_dc),
+                Some(&src_pt),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+}
+
+impl Drop for GdiSurface {
+    fn drop(&mut self) {
+        // SAFETY: Releases GDI handles allocated in `GdiSurface::new`.
+        unsafe {
+            let _ = SelectObject(self.mem_dc, self.old_obj);
+            let _ = DeleteObject(self.hbmp.into());
+            let _ = DeleteDC(self.mem_dc);
+            let _ = ReleaseDC(None, self.screen_dc);
+        }
     }
 }
 
@@ -151,7 +262,11 @@ struct RenderAnim {
     bars: [f32; 9],
     tx: mpsc::Sender<UiAction>,
     hovered: bool,
-    pixels: Vec<u32>,
+    visible: bool,
+    last_reduced: bool,
+    surface: Option<GdiSurface>,
+    win_x: i32,
+    win_y: i32,
 }
 
 const BAR_WEIGHTS: [f32; 9] = [0.35, 0.58, 0.85, 0.96, 1.0, 0.82, 0.65, 0.45, 0.30];
@@ -161,19 +276,7 @@ thread_local! {
 }
 
 fn run_ui_thread(tx: mpsc::Sender<UiAction>) {
-    ANIM.with(|cell| {
-        *cell.borrow_mut() = Some(RenderAnim {
-            start: Instant::now(),
-            cur_w: 68.0,
-            cur_h: 14.0,
-            bars: [5.0; 9],
-            tx,
-            hovered: false,
-            pixels: vec![0_u32; (CANVAS_W * CANVAS_H) as usize],
-        });
-    });
-
-    // SAFETY: Standard Win32 window class registration and creation on a dedicated UI thread.
+    // SAFETY: Standard Win32 window creation and message pump on its own UI thread.
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("BabblesPillWindow");
@@ -187,16 +290,16 @@ fn run_ui_thread(tx: mpsc::Sender<UiAction>) {
         let _ = RegisterClassW(&wc);
 
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let x = (screen_w - CANVAS_W) / 2;
-        let y = 10;
+        let win_x = (screen_w - CANVAS_W) / 2;
+        let win_y = 10;
 
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class_name,
             w!("Babbles"),
             WS_POPUP,
-            x,
-            y,
+            win_x,
+            win_y,
             CANVAS_W,
             CANVAS_H,
             None,
@@ -208,10 +311,30 @@ fn run_ui_thread(tx: mpsc::Sender<UiAction>) {
             return;
         };
 
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let show = SHARED.show_pill.load(Ordering::Relaxed);
+        let surface = GdiSurface::new();
+        ANIM.with(|cell| {
+            *cell.borrow_mut() = Some(RenderAnim {
+                start: Instant::now(),
+                cur_w: 68.0,
+                cur_h: 14.0,
+                bars: [4.5; 9],
+                tx,
+                hovered: false,
+                visible: show,
+                last_reduced: SHARED.reduced_motion.load(Ordering::Relaxed),
+                surface,
+                win_x,
+                win_y,
+            });
+        });
+
+        let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         let _ = SetTimer(Some(hwnd), TIMER_ID, 16, None);
         add_tray_icon(hwnd);
-        paint_layered(hwnd);
+        if show {
+            paint_layered(hwnd);
+        }
 
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -221,6 +344,10 @@ fn run_ui_thread(tx: mpsc::Sender<UiAction>) {
 
         let _ = KillTimer(Some(hwnd), TIMER_ID);
         remove_tray_icon(hwnd);
+        // Drop GdiSurface on the UI thread where it was created.
+        ANIM.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
     }
 }
 
@@ -266,7 +393,7 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_TIMER => {
-            // SAFETY: Repaints the layered pill window owned by this thread.
+            // SAFETY: Repaints only when visible and state/hover/animation requires it.
             unsafe { paint_layered(hwnd) };
             LRESULT(0)
         }
@@ -331,6 +458,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         };
         let paused = SHARED.paused.load(Ordering::Relaxed);
         let reduced = SHARED.reduced_motion.load(Ordering::Relaxed);
+        let show_pill = SHARED.show_pill.load(Ordering::Relaxed);
 
         let pause_label = if paused {
             w!("Resume Listening")
@@ -345,6 +473,19 @@ unsafe fn show_tray_menu(hwnd: HWND) {
             w!("Copy Last Dictation"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        let show_flags = if show_pill {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING | MF_UNCHECKED
+        };
+        let _ = AppendMenuW(
+            menu,
+            show_flags,
+            MENU_SHOW_PILL as usize,
+            w!("Show Floating Pill"),
+        );
+
         let rm_flags = if reduced {
             MF_STRING | MF_CHECKED
         } else {
@@ -376,6 +517,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let action = match cmd.0 as u32 {
             MENU_PAUSE => Some(UiAction::TogglePause),
             MENU_COPY_LAST => Some(UiAction::CopyLast),
+            MENU_SHOW_PILL => Some(UiAction::ToggleShowPill),
             MENU_REDUCED_MOTION => Some(UiAction::ToggleReducedMotion),
             MENU_QUIT => Some(UiAction::Quit),
             _ => None,
@@ -394,27 +536,60 @@ unsafe fn show_tray_menu(hwnd: HWND) {
 }
 
 unsafe fn paint_layered(hwnd: HWND) {
+    let show_pill = SHARED.show_pill.load(Ordering::Relaxed);
     let state = PillState::from_u8(SHARED.state.load(Ordering::Relaxed));
     let level = f32::from_bits(SHARED.level_bits.load(Ordering::Relaxed));
     let reduced = SHARED.reduced_motion.load(Ordering::Relaxed);
-
-    // Check cursor hover over the centered pill.
-    let mut pt = POINT::default();
-    let hovered = unsafe {
-        let _ = GetCursorPos(&mut pt);
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let win_x = (screen_w - CANVAS_W) / 2;
-        let win_y = 10;
-        pt.x >= win_x && pt.x <= win_x + CANVAS_W && pt.y >= win_y && pt.y <= win_y + CANVAS_H
-    };
 
     ANIM.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let Some(anim) = borrow.as_mut() else {
             return;
         };
+
+        // Handle Show / Hide Pill toggle cleanly with zero wasted CPU.
+        if show_pill != anim.visible {
+            anim.visible = show_pill;
+            // SAFETY: Valid HWND owned by this thread.
+            unsafe {
+                let _ = ShowWindow(
+                    hwnd,
+                    if show_pill {
+                        SW_SHOWNOACTIVATE
+                    } else {
+                        SW_HIDE
+                    },
+                );
+            }
+            if show_pill {
+                SHARED.dirty.store(true, Ordering::Relaxed);
+            }
+        }
+        if !anim.visible {
+            return;
+        }
+
+        // Detect reduced_motion toggle immediately and reset bar state cleanly.
+        if reduced != anim.last_reduced {
+            anim.last_reduced = reduced;
+            if !reduced {
+                anim.bars = [4.5; 9];
+            }
+            SHARED.dirty.store(true, Ordering::Relaxed);
+        }
+
+        // Check cursor hover over the centered pill.
+        let mut pt = POINT::default();
+        // SAFETY: Reads global cursor coordinates.
+        let hovered = unsafe {
+            let _ = GetCursorPos(&mut pt);
+            pt.x >= anim.win_x
+                && pt.x <= anim.win_x + CANVAS_W
+                && pt.y >= anim.win_y
+                && pt.y <= anim.win_y + CANVAS_H
+        };
+        let hover_changed = hovered != anim.hovered;
         anim.hovered = hovered;
-        let t = anim.start.elapsed().as_secs_f32();
 
         let (target_w, target_h) = match state {
             PillState::Idle if hovered => (146.0, 36.0),
@@ -422,75 +597,39 @@ unsafe fn paint_layered(hwnd: HWND) {
             PillState::Failure => (196.0, 36.0),
             _ => (146.0, 36.0),
         };
-        anim.cur_w += (target_w - anim.cur_w) * 0.24;
-        anim.cur_h += (target_h - anim.cur_h) * 0.24;
 
-        render_pill_pixels(
-            &mut anim.pixels,
-            anim.cur_w,
-            anim.cur_h,
-            state,
-            hovered,
-            level,
-            reduced,
-            t,
-            &mut anim.bars,
-        );
+        let animating_size =
+            (target_w - anim.cur_w).abs() > 0.35 || (target_h - anim.cur_h).abs() > 0.35;
+        let active_motion = matches!(state, PillState::Recording | PillState::Processing);
+        let dirty = SHARED.dirty.swap(false, Ordering::Relaxed);
 
-        // SAFETY: Updates the layered window with a valid 32-bit premultiplied BGRA DIB section.
-        unsafe {
-            let screen_dc = GetDC(None);
-            let mem_dc = CreateCompatibleDC(Some(screen_dc));
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: CANVAS_W,
-                    biHeight: -CANVAS_H, // top-down
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            if let Ok(hbmp) =
-                CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-                && !bits.is_null()
-            {
-                let old = SelectObject(mem_dc, hbmp.into());
-                std::ptr::copy_nonoverlapping(
-                    anim.pixels.as_ptr(),
-                    bits as *mut u32,
-                    anim.pixels.len(),
-                );
-                let size = SIZE {
-                    cx: CANVAS_W,
-                    cy: CANVAS_H,
-                };
-                let src_pt = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-                let _ = UpdateLayeredWindow(
-                    hwnd,
-                    Some(screen_dc),
-                    None,
-                    Some(&size),
-                    Some(mem_dc),
-                    Some(&src_pt),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
-                let _ = SelectObject(mem_dc, old);
-                let _ = DeleteObject(hbmp.into());
-            }
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(None, screen_dc);
+        if !dirty && !hover_changed && !animating_size && !active_motion {
+            return;
+        }
+
+        if animating_size {
+            anim.cur_w += (target_w - anim.cur_w) * 0.34;
+            anim.cur_h += (target_h - anim.cur_h) * 0.34;
+        } else {
+            anim.cur_w = target_w;
+            anim.cur_h = target_h;
+        }
+
+        let t = anim.start.elapsed().as_secs_f32();
+        if let Some(surface) = anim.surface.as_mut() {
+            render_pill_pixels(
+                surface.pixels_mut(),
+                anim.cur_w,
+                anim.cur_h,
+                state,
+                hovered,
+                level,
+                reduced,
+                t,
+                &mut anim.bars,
+            );
+            // SAFETY: Valid HWND and persistent GdiSurface.
+            unsafe { surface.present(hwnd) };
         }
     });
 }
@@ -517,15 +656,20 @@ fn render_pill_pixels(
     let hh = h / 2.0;
     let radius = hh;
 
+    // Bounding box to avoid touching transparent pixels outside the pill.
+    let x0 = ((cx - hw - 1.5).floor() as i32).max(0);
+    let x1 = ((cx + hw + 1.5).ceil() as i32).min(CANVAS_W - 1);
+    let y0 = ((cy - hh - 1.5).floor() as i32).max(0);
+    let y1 = ((cy + hh + 1.5).ceil() as i32).min(CANVAS_H - 1);
+
     // 1. Dark capsule background + hairline border.
-    for py in 0..CANVAS_H {
-        for px in 0..CANVAS_W {
+    for py in y0..=y1 {
+        for px in x0..=x1 {
             let x = px as f32 + 0.5 - cx;
             let y = py as f32 + 0.5 - cy;
             let d = sd_round_rect(x, y, hw, hh, radius);
             if d < 1.0 {
                 let cov = (1.0 - d).clamp(0.0, 1.0);
-                // Hairline light border on the outer ~1 px rim.
                 let is_border = d > -1.1;
                 let (r, g, b, a) = if is_border {
                     (255.0, 255.0, 255.0, cov * 0.18)
@@ -537,9 +681,7 @@ fn render_pill_pixels(
         }
     }
 
-    let expanded = w > 100.0;
-    if !expanded {
-        // Subtle idle sheen dash.
+    if w <= 100.0 {
         return;
     }
 
@@ -562,7 +704,7 @@ fn render_pill_pixels(
         PillState::Idle => {}
     }
 
-    // 3. Center bars (equal still bars on hover & silent; animated on recording).
+    // 3. Center bars (still equal-height on hover & silent; animated on recording).
     if reduced && matches!(state, PillState::Recording | PillState::Processing) {
         let bar_w = (20.0 + level * 66.0).min(76.0);
         draw_round_rect_fill(
@@ -586,7 +728,7 @@ fn render_pill_pixels(
             let (target_h, alpha) = match state {
                 PillState::Recording => {
                     let wave = 0.5 + 0.5 * (t * 8.5 - i as f32 * 0.65).sin();
-                    let amp = level.max(0.18) * 18.0 * BAR_WEIGHTS[i];
+                    let amp = level.max(0.22) * 18.0 * BAR_WEIGHTS[i];
                     (4.5 + wave * amp, 0.96)
                 }
                 PillState::Silent => (4.5, 0.85),
@@ -594,7 +736,7 @@ fn render_pill_pixels(
                 PillState::Processing | PillState::Failure | PillState::Success => (3.5, 0.38),
                 PillState::Idle => (0.0, 0.0),
             };
-            let coeff = if target_h > *bh { 0.42 } else { 0.22 };
+            let coeff = if target_h > *bh { 0.48 } else { 0.25 };
             *bh += (target_h - *bh) * coeff;
             if *bh > 0.5 && alpha > 0.01 {
                 draw_round_rect_fill(
@@ -610,7 +752,7 @@ fn render_pill_pixels(
         }
     }
 
-    // 4. Right button indicator (cancel dot during processing, Copy badge on failure).
+    // 4. Right button indicator (cancel X during processing, Copy badge on failure).
     if state == PillState::Processing {
         let rx = cx + hw - 18.0;
         draw_circle(buf, rx, cy, 8.5, Rgba(255.0, 255.0, 255.0, 0.14));
