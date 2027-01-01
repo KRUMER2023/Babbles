@@ -359,6 +359,9 @@ fn engine_thread(
 
         // Keep microphone armed with pre-roll while running; reconnect on device loss.
         loop {
+            if let Some(warn) = capture.take_warning() {
+                eprintln!("[babbles] audio warning: {warn}");
+            }
             if let Some(err) = capture.take_error() {
                 let _ = tx.send(EngineOut::DeviceError(err.to_string()));
                 if let Some((sid, session)) = active.take() {

@@ -11,12 +11,21 @@ use cpal::{Device, Error, ErrorKind, Sample, SampleFormat, Stream, StreamConfig}
 
 use crate::ring::{AudioConsumer, AudioProducer, create_ring};
 
-/// Error code stored atomically by the `cpal` error callback.
+/// Fatal error codes stored atomically by the `cpal` error callback.
 /// Avoids locking, allocating, or logging inside the audio callback.
 const ERR_NONE: u8 = 0;
 const ERR_DEVICE_NOT_AVAILABLE: u8 = 1;
 const ERR_STREAM_INVALIDATED: u8 = 2;
-const ERR_BUFFER_UNDERRUN_OR_BACKEND: u8 = 3;
+const ERR_DEVICE_BUSY: u8 = 3;
+const ERR_PERMISSION_DENIED: u8 = 4;
+const ERR_HOST_UNAVAILABLE: u8 = 5;
+const ERR_BACKEND: u8 = 6;
+
+/// Non-fatal warning codes (stream stays alive, no rebuild).
+const WARN_NONE: u8 = 0;
+const WARN_REALTIME_DENIED: u8 = 1;
+const WARN_XRUN: u8 = 2;
+const WARN_DEVICE_CHANGED: u8 = 3;
 
 /// Active microphone capture stream.
 pub struct CaptureStream {
@@ -25,6 +34,7 @@ pub struct CaptureStream {
     sample_rate: u32,
     channels: u16,
     error_code: Arc<AtomicU8>,
+    warn_code: Arc<AtomicU8>,
 }
 
 impl CaptureStream {
@@ -46,18 +56,42 @@ impl CaptureStream {
 
         let (producer, consumer) = create_ring(sample_rate);
         let error_code = Arc::new(AtomicU8::new(ERR_NONE));
+        let warn_code = Arc::new(AtomicU8::new(WARN_NONE));
         let err_flag = Arc::clone(&error_code);
+        let warn_flag = Arc::clone(&warn_code);
 
         let err_fn = move |err: Error| {
             // No logging or allocation in audio callback context.
-            let code = match err.kind() {
-                // Informational: stream was automatically rerouted and stays active.
-                ErrorKind::DeviceChanged => return,
-                ErrorKind::DeviceNotAvailable => ERR_DEVICE_NOT_AVAILABLE,
-                ErrorKind::StreamInvalidated => ERR_STREAM_INVALIDATED,
-                _ => ERR_BUFFER_UNDERRUN_OR_BACKEND,
-            };
-            err_flag.store(code, Ordering::Relaxed);
+            match err.kind() {
+                // Non-fatal: stream remains active, do not rebuild.
+                ErrorKind::DeviceChanged => {
+                    warn_flag.store(WARN_DEVICE_CHANGED, Ordering::Relaxed);
+                }
+                ErrorKind::RealtimeDenied => {
+                    warn_flag.store(WARN_REALTIME_DENIED, Ordering::Relaxed);
+                }
+                ErrorKind::Xrun => {
+                    warn_flag.store(WARN_XRUN, Ordering::Relaxed);
+                }
+                ErrorKind::DeviceNotAvailable => {
+                    err_flag.store(ERR_DEVICE_NOT_AVAILABLE, Ordering::Relaxed);
+                }
+                ErrorKind::StreamInvalidated => {
+                    err_flag.store(ERR_STREAM_INVALIDATED, Ordering::Relaxed);
+                }
+                ErrorKind::DeviceBusy => {
+                    err_flag.store(ERR_DEVICE_BUSY, Ordering::Relaxed);
+                }
+                ErrorKind::PermissionDenied => {
+                    err_flag.store(ERR_PERMISSION_DENIED, Ordering::Relaxed);
+                }
+                ErrorKind::HostUnavailable => {
+                    err_flag.store(ERR_HOST_UNAVAILABLE, Ordering::Relaxed);
+                }
+                _ => {
+                    err_flag.store(ERR_BACKEND, Ordering::Relaxed);
+                }
+            }
         };
 
         let stream = match sample_format {
@@ -79,6 +113,7 @@ impl CaptureStream {
                 sample_rate,
                 channels,
                 error_code,
+                warn_code,
             },
             consumer,
         ))
@@ -104,13 +139,27 @@ impl CaptureStream {
         self.error_code.load(Ordering::Relaxed) != ERR_NONE
     }
 
-    /// Returns a human-readable description of the recorded stream error, if any.
+    /// Returns a human-readable description of the recorded fatal stream error, if any.
     pub fn take_error(&self) -> Option<&'static str> {
         match self.error_code.swap(ERR_NONE, Ordering::Relaxed) {
             ERR_NONE => None,
             ERR_DEVICE_NOT_AVAILABLE => Some("device not available"),
             ERR_STREAM_INVALIDATED => Some("stream invalidated"),
+            ERR_DEVICE_BUSY => Some("device busy"),
+            ERR_PERMISSION_DENIED => Some("microphone permission denied"),
+            ERR_HOST_UNAVAILABLE => Some("audio host unavailable"),
             _ => Some("audio backend stream error"),
+        }
+    }
+
+    /// Returns a non-fatal stream warning (stream stays active), if any.
+    pub fn take_warning(&self) -> Option<&'static str> {
+        match self.warn_code.swap(WARN_NONE, Ordering::Relaxed) {
+            WARN_NONE => None,
+            WARN_REALTIME_DENIED => Some("realtime audio priority denied (non-fatal)"),
+            WARN_XRUN => Some("audio buffer xrun (non-fatal)"),
+            WARN_DEVICE_CHANGED => Some("audio route changed (non-fatal)"),
+            _ => None,
         }
     }
 }
