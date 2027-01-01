@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Babbles — Recording Pill Prototype (M2.5)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111318;
+      --panel: #1a1d26;
+      --text: #eef1f7;
+      --muted: #98a2b3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #1d2230 0%, #0f1116 60%);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 12px;
+      gap: 28px;
+    }
+    .pill-stage {
+      height: 64px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+    }
+    .pill-wrap {
+      transform-origin: top center;
+      transition: transform 240ms cubic-bezier(0.22, 1.25, 0.36, 1), opacity 180ms ease;
+    }
+    .pill-wrap.hidden {
+      transform: translateY(-16px) scale(0.35);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .pill {
+      position: relative;
+      height: 36px;
+      min-width: 160px;
+      padding: 0 16px;
+      border-radius: 999px;
+      background: rgba(10, 12, 16, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(18px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      transition: min-width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .pill.wide { min-width: 230px; }
+    canvas { display: block; width: 120px; height: 24px; }
+    .msg {
+      font-size: 12.5px;
+      color: #e6ecf5;
+      white-space: nowrap;
+      display: none;
+    }
+    .copy-btn {
+      display: none;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      cursor: pointer;
+    }
+    .pill.show-msg canvas { display: none; }
+    .pill.show-msg .msg { display: inline; }
+    .pill.show-copy .copy-btn { display: inline-block; }
+
+    .controls {
+      margin-top: 80px;
+      background: var(--panel);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 18px 20px;
+      max-width: 560px;
+      width: calc(100% - 32px);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    h1 { font-size: 15px; margin: 0; font-weight: 600; }
+    p { font-size: 12.5px; color: var(--muted); margin: 0; line-height: 1.45; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+    button.state {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    button.state.active {
+      background: linear-gradient(135deg, #22d3ee33, #8b5cf633);
+      border-color: #67e8f966;
+    }
+    label { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div class="pill-stage">
+    <div class="pill-wrap" id="wrap">
+      <div class="pill" id="pill">
+        <canvas id="c" width="240" height="48"></canvas>
+        <span class="msg" id="msg"></span>
+        <button class="copy-btn" id="copyBtn" type="button">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <h1>Babbles Recording Pill Prototype (M2.5)</h1>
+    <p>Switch states below to preview the spring appear, line-to-bars morph, cyan-to-violet gradient, finalizing shimmer, done checkmark, and reduced-motion mode.</p>
+    <div class="btns" id="btns">
+      <button class="state" data-s="idle">Idle (Hidden)</button>
+      <button class="state" data-s="silent">Listening · Silent</button>
+      <button class="state active" data-s="speaking">Listening · Speaking</button>
+      <button class="state" data-s="finalizing">Finalizing</button>
+      <button class="state" data-s="inserted">Inserted</button>
+      <button class="state" data-s="nothing">Nothing Heard</button>
+      <button class="state" data-s="copy">Copy Available</button>
+    </div>
+    <label>
+      <input type="checkbox" id="reduced" />
+      Reduced motion (single steady level bar)
+    </label>
+  </div>
+
+  <script>
+    const wrap = document.getElementById('wrap');
+    const pill = document.getElementById('pill');
+    const msg = document.getElementById('msg');
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const reducedEl = document.getElementById('reduced');
+
+    const BARS = 9;
+    const weights = [0.35, 0.55, 0.78, 0.94, 1.0, 0.94, 0.78, 0.55, 0.35];
+    const barHeights = new Array(BARS).fill(0);
+    let state = 'speaking';
+    let morph = 1; // 0 = flat line, 1 = bars
+    let t = 0;
+
+    function setState(next) {
+      state = next;
+      document.querySelectorAll('button.state').forEach(b => b.classList.toggle('active', b.dataset.s === next));
+      wrap.classList.toggle('hidden', next === 'idle');
+      pill.classList.remove('show-msg', 'show-copy', 'wide');
+
+      if (next === 'nothing') {
+        pill.classList.add('show-msg', 'wide');
+        msg.textContent = 'Nothing heard';
+      } else if (next === 'copy') {
+        pill.classList.add('show-msg', 'show-copy', 'wide');
+        msg.textContent = 'Could not insert';
+      }
+    }
+
+    document.getElementById('btns').addEventListener('click', (e) => {
+      if (e.target.dataset.s) setState(e.target.dataset.s);
+    });
+
+    function drawGradient() {
+      const g = ctx.createLinearGradient(20, 0, canvas.width - 20, 0);
+      g.addColorStop(0, '#22d3ee');
+      g.addColorStop(0.5, '#60a5fa');
+      g.addColorStop(1, '#a78bfa');
+      return g;
+    }
+
+    function drawRoundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fill();
+    }
+
+    function frame() {
+      t += 0.045;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const cy = canvas.height / 2;
+      const cx = canvas.width / 2;
+      const reduced = reducedEl.checked;
+      ctx.fillStyle = drawGradient();
+      ctx.strokeStyle = drawGradient();
+
+      if (state === 'inserted') {
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx - 14, cy + 1);
+        ctx.lineTo(cx - 4, cy + 11);
+        ctx.lineTo(cx + 16, cy - 10);
+        ctx.stroke();
+      } else if (reduced && (state === 'silent' || state === 'speaking' || state === 'finalizing')) {
+        const level = state === 'speaking' ? 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.8)) : 0.12;
+        const w = Math.max(24, level * 150);
+        drawRoundRect(cx - w / 2, cy - 3.5, w, 7, 3.5);
+      } else {
+        const targetMorph = state === 'speaking' ? 1 : (state === 'finalizing' ? 0.6 : 0);
+        morph += (targetMorph - morph) * 0.14;
+
+        if (morph < 0.04) {
+          drawRoundRect(cx - 44, cy - 3.5, 88, 7, 3.5);
+        } else {
+          const barW = 7;
+          const gap = 14;
+          const totalW = (BARS - 1) * gap + barW;
+          const startX = cx - totalW / 2;
+
+          for (let i = 0; i < BARS; i++) {
+            let target = 7;
+            if (state === 'speaking') {
+              const wave = 0.5 + 0.5 * Math.sin(t * 3.1 - i * 0.55);
+              target = 7 + (wave * 32) * weights[i];
+            } else if (state === 'finalizing') {
+              const shimmer = 0.5 + 0.5 * Math.sin(t * 2.2 - i * 0.7);
+              target = 7 + shimmer * 12;
+            }
+            barHeights[i] += (target - barHeights[i]) * (target > barHeights[i] ? 0.35 : 0.16);
+            const h = 7 + (barHeights[i] - 7) * morph;
+            drawRoundRect(startX + i * gap, cy - h / 2, barW, h, barW / 2);
+          }
+        }
+      }
+
+      if (state !== 'idle') {
+        requestAnimationFrame(frame);
+      } else {
+        setTimeout(() => requestAnimationFrame(frame), 120);
+      }
+    }
+
+    setState('speaking');
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

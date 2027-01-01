@@ -21,6 +21,9 @@ hound = "=3.5.1"
 cpal = "=0.18.2"
 rtrb = "=0.4.1"
 rubato = "=5.2.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+toml = "=1.2.3"
+windows = "=0.62.2"
 
 [profile.release]
 opt-level = 3
