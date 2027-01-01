@@ -3,3 +3,8 @@ name = "babbles-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+cpal = { workspace = true }
+rtrb = { workspace = true }
+rubato = { workspace = true }
