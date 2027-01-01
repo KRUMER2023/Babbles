@@ -1,0 +1,9 @@
+[package]
+name = "babbles-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+babbles-engine = { path = "../engine" }
+hound = { workspace = true }

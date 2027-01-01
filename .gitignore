@@ -5,3 +5,17 @@
 __pycache__/
 
 .agents/
+
+# Rust & build artifacts
+/target/
+third_party/tinyasr/target/
+
+# Downloaded models (verified via SHA-256)
+/models/
+
+# Rust & build artifacts
+/target/
+third_party/tinyasr/target/
+
+# Downloaded models (verified via SHA-256)
+/models/
