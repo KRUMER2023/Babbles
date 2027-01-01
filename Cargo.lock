@@ -79,6 +79,12 @@ version = "0.1.0"
 [[package]]
 name = "babbles-app"
 version = "0.1.0"
+dependencies = [
+ "babbles-audio",
+ "babbles-core",
+ "babbles-engine",
+ "babbles-platform",
+]
 
 [[package]]
 name = "babbles-audio"
