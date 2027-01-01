@@ -173,7 +173,7 @@ fn run_windows(cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         .spawn(move || {
             while let Ok((session_id, text, target_hwnd)) = ins_rx.recv() {
                 let char_count = text.chars().count();
-                let res = insert_text(&text, target_hwnd, false);
+                let res = insert_text(&text, target_hwnd, true);
                 let success = matches!(res, InsertResult::Inserted);
                 if success {
                     eprintln!("[babbles] s{session_id} inserted ({char_count} chars)");
