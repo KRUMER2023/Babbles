@@ -232,27 +232,38 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
             pill_reset_at = None;
         }
 
-        if let Some(rx) = settings_rx.as_ref()
-            && let Ok(new_cfg) = rx.try_recv()
-        {
-            if let Err(e) = save_config_atomic(&config_path(), &new_cfg) {
-                eprintln!("[babbles] failed to save settings: {e}");
-            } else {
-                cfg = new_cfg;
-                commands = build_commands(&cfg);
-                pill.set_show_pill(cfg.ui.show_pill);
-                pill.set_reduced_motion(cfg.ui.reduced_motion);
-                eprintln!(
-                    "[babbles] settings saved ({} custom commands)",
-                    commands.len()
-                );
+        let mut clear_settings = false;
+        if let Some(rx) = settings_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(new_cfg) => {
+                    if let Err(e) = save_config_atomic(&config_path(), &new_cfg) {
+                        eprintln!("[babbles] failed to save settings: {e}");
+                    } else {
+                        cfg = new_cfg;
+                        commands = build_commands(&cfg);
+                        pill.set_show_pill(cfg.ui.show_pill);
+                        pill.set_reduced_motion(cfg.ui.reduced_motion);
+                        eprintln!(
+                            "[babbles] settings saved ({} custom commands)",
+                            commands.len()
+                        );
+                    }
+                    clear_settings = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    clear_settings = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
+        }
+        if clear_settings {
             settings_rx = None;
         }
 
         while let Ok(action) = ui_rx.try_recv() {
             match action {
                 UiAction::OpenSettings => {
+                    eprintln!("[babbles] opening settings window");
                     if settings_rx.is_none() {
                         settings_rx = Some(babbles_platform::settings_ui::open_settings_window(
                             cfg.clone(),
