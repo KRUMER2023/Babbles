@@ -147,9 +147,6 @@ fn handle_connection(
         ("GET", "/logo.ico") | ("GET", "/favicon.ico") => {
             send_response(&mut stream, "200 OK", "image/x-icon", LOGO_ICO);
         }
-        ("GET", "/api/ping") => {
-            send_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
-        }
         ("GET", "/api/state") => {
             let state = UiState { config: cfg, mics };
             let body = serde_json::to_vec(&state).unwrap_or_else(|_| b"{}".to_vec());
