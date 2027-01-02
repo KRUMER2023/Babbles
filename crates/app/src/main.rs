@@ -233,6 +233,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
     let mut ctrl = SessionController::new(cfg.toggle.silence_timeout_s * 1000);
     let mut paused = false;
     let mut command_mode = false;
+    let mut command_buffer: Vec<String> = Vec::new();
     let mut pill_reset_at: Option<Instant> = None;
     let mut last_target_hwnd = 0_u64;
     eprintln!(
@@ -334,10 +335,14 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                 }
                 HotkeyEvent::Esc => {
                     command_mode = false;
+                    command_buffer.clear();
                     ctrl.handle(ControllerEvent::EscPressed)
                 }
                 HotkeyEvent::CommandDown => {
-                    command_mode = true;
+                    if !command_mode {
+                        command_mode = true;
+                        command_buffer.clear();
+                    }
                     last_target_hwnd = foreground_window();
                     ctrl.handle(ControllerEvent::TogglePressed {
                         now_ms: now_ms(),
@@ -372,7 +377,14 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     }
                 }
                 EngineOut::PauseCommit { session_id, text } => {
-                    ctrl.handle(ControllerEvent::PauseCommit { session_id, text })
+                    if command_mode {
+                        if !text.is_empty() {
+                            command_buffer.push(text);
+                        }
+                        Vec::new()
+                    } else {
+                        ctrl.handle(ControllerEvent::PauseCommit { session_id, text })
+                    }
                 }
                 EngineOut::FinalText { session_id, text } => {
                     eprintln!(
@@ -381,9 +393,14 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     );
                     if command_mode {
                         command_mode = false;
+                        if !text.is_empty() {
+                            command_buffer.push(text);
+                        }
+                        let full_utterance = command_buffer.join(" ");
+                        command_buffer.clear();
                         // Cancel active controller state without typing the command text.
                         let _ = ctrl.handle(ControllerEvent::EscPressed);
-                        if let Some(action) = match_command(&text, &commands) {
+                        if let Some(action) = match_command(&full_utterance, &commands) {
                             let res = match action {
                                 CommandAction::OpenApp { path } => {
                                     babbles_platform::win::open_app(path)

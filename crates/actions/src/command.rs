@@ -64,6 +64,18 @@ mod tests {
                 path: "wt.exe".to_string()
             })
         );
+        assert_eq!(
+            match_command("Open Terminal.", &rules),
+            Some(&CommandAction::OpenApp {
+                path: "wt.exe".to_string()
+            })
+        );
+        assert_eq!(
+            match_command("open   terminal?", &rules),
+            Some(&CommandAction::OpenApp {
+                path: "wt.exe".to_string()
+            })
+        );
         assert_eq!(match_command("open terminal and run ls", &rules), None);
     }
 
