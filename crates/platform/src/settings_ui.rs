@@ -111,11 +111,13 @@ fn run_settings_window(cfg: Config, available_mics: Vec<String>, tx: mpsc::Sende
         let _ = InitCommonControlsEx(&icc);
 
         let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let app_icon = crate::overlay::load_tray_icon();
         let class_name = w!("BabblesSettingsWindow");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(settings_proc),
             hInstance: HINSTANCE(hinst.0),
             lpszClassName: class_name,
+            hIcon: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut core::ffi::c_void),
             ..Default::default()
@@ -139,6 +141,19 @@ fn run_settings_window(cfg: Config, available_mics: Vec<String>, tx: mpsc::Sende
         let Ok(hwnd) = hwnd else {
             return;
         };
+        // Set both small (title bar) and big (Alt+Tab/taskbar) icons explicitly.
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+            Some(WPARAM(0)),
+            Some(LPARAM(app_icon.0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+            Some(WPARAM(1)),
+            Some(LPARAM(app_icon.0 as isize)),
+        );
 
         let font = CreateFontW(
             -13,

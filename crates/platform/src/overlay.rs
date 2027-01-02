@@ -376,7 +376,7 @@ unsafe fn add_tray_icon(hwnd: HWND) {
     }
 }
 
-unsafe fn load_tray_icon() -> HICON {
+pub(crate) unsafe fn load_tray_icon() -> HICON {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
