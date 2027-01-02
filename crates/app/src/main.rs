@@ -207,28 +207,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
             replace: r.replace.clone(),
         })
         .collect();
-    let commands: Vec<CommandRule> = cfg
-        .commands
-        .iter()
-        .filter_map(|c| {
-            let action = match c.action.as_str() {
-                "open_app" => CommandAction::OpenApp {
-                    path: c.target.clone(),
-                },
-                "open_url" => CommandAction::OpenUrl {
-                    url: c.target.clone(),
-                },
-                "keys" => CommandAction::Keys {
-                    shortcut: c.target.clone(),
-                },
-                _ => return None,
-            };
-            Some(CommandRule {
-                phrase: c.phrase.clone(),
-                action,
-            })
-        })
-        .collect();
+    let mut commands = build_commands(&cfg);
 
     let mut ctrl = SessionController::new(cfg.toggle.silence_timeout_s * 1000);
     let mut paused = false;
@@ -236,6 +215,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
     let mut command_buffer: Vec<String> = Vec::new();
     let mut pill_reset_at: Option<Instant> = None;
     let mut last_target_hwnd = 0_u64;
+    let mut settings_rx: Option<mpsc::Receiver<Config>> = None;
     eprintln!(
         "[babbles] running with pill & tray. Hold {} (PTT), press {} (Toggle), {} (Command), Esc (Cancel).",
         cfg.hotkeys.push_to_talk, cfg.hotkeys.toggle, cfg.hotkeys.command
@@ -252,8 +232,33 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
             pill_reset_at = None;
         }
 
+        if let Some(rx) = settings_rx.as_ref()
+            && let Ok(new_cfg) = rx.try_recv()
+        {
+            if let Err(e) = save_config_atomic(&config_path(), &new_cfg) {
+                eprintln!("[babbles] failed to save settings: {e}");
+            } else {
+                cfg = new_cfg;
+                commands = build_commands(&cfg);
+                pill.set_show_pill(cfg.ui.show_pill);
+                pill.set_reduced_motion(cfg.ui.reduced_motion);
+                eprintln!(
+                    "[babbles] settings saved ({} custom commands)",
+                    commands.len()
+                );
+            }
+            settings_rx = None;
+        }
+
         while let Ok(action) = ui_rx.try_recv() {
             match action {
+                UiAction::OpenSettings => {
+                    if settings_rx.is_none() {
+                        settings_rx = Some(babbles_platform::settings_ui::open_settings_window(
+                            cfg.clone(),
+                        ));
+                    }
+                }
                 UiAction::ToggleListen if !paused => {
                     let target = if ctrl.is_active() {
                         last_target_hwnd
@@ -711,6 +716,31 @@ fn engine_thread(
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn build_commands(cfg: &Config) -> Vec<CommandRule> {
+    cfg.commands
+        .iter()
+        .filter_map(|c| {
+            let action = match c.action.as_str() {
+                "open_app" => CommandAction::OpenApp {
+                    path: c.target.clone(),
+                },
+                "open_url" => CommandAction::OpenUrl {
+                    url: c.target.clone(),
+                },
+                "keys" => CommandAction::Keys {
+                    shortcut: c.target.clone(),
+                },
+                _ => return None,
+            };
+            Some(CommandRule {
+                phrase: c.phrase.clone(),
+                action,
+            })
+        })
+        .collect()
 }
 
 #[cfg(windows)]

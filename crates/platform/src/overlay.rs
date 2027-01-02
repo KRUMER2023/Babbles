@@ -40,9 +40,10 @@ const TIMER_ID: usize = 1;
 
 const MENU_PAUSE: u32 = 1001;
 const MENU_COPY_LAST: u32 = 1002;
-const MENU_REDUCED_MOTION: u32 = 1003;
-const MENU_SHOW_PILL: u32 = 1004;
-const MENU_QUIT: u32 = 1005;
+const MENU_SETTINGS: u32 = 1003;
+const MENU_REDUCED_MOTION: u32 = 1004;
+const MENU_SHOW_PILL: u32 = 1005;
+const MENU_QUIT: u32 = 1006;
 
 const CANVAS_W: i32 = 212;
 const CANVAS_H: i32 = 44;
@@ -78,6 +79,7 @@ pub enum UiAction {
     ToggleListen,
     Cancel,
     CopyLast,
+    OpenSettings,
     TogglePause,
     ToggleReducedMotion,
     ToggleShowPill,
@@ -511,6 +513,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
             MENU_COPY_LAST as usize,
             w!("Copy Last Dictation"),
         );
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS as usize, w!("Settings..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
         let show_flags = if show_pill {
@@ -556,6 +559,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let action = match cmd.0 as u32 {
             MENU_PAUSE => Some(UiAction::TogglePause),
             MENU_COPY_LAST => Some(UiAction::CopyLast),
+            MENU_SETTINGS => Some(UiAction::OpenSettings),
             MENU_SHOW_PILL => Some(UiAction::ToggleShowPill),
             MENU_REDUCED_MOTION => Some(UiAction::ToggleReducedMotion),
             MENU_QUIT => Some(UiAction::Quit),
