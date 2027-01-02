@@ -199,14 +199,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         })
         .expect("failed to spawn output thread");
 
-    let replacements: Vec<ReplacementRule> = cfg
-        .replacements
-        .iter()
-        .map(|r| ReplacementRule {
-            find: r.find.clone(),
-            replace: r.replace.clone(),
-        })
-        .collect();
+    let mut replacements = build_replacements(&cfg);
     let mut commands = build_commands(&cfg);
 
     let mut ctrl = SessionController::new(cfg.toggle.silence_timeout_s * 1000);
@@ -240,15 +233,16 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                         eprintln!("[babbles] failed to save settings: {e}");
                     } else {
                         cfg = new_cfg;
+                        replacements = build_replacements(&cfg);
                         commands = build_commands(&cfg);
                         pill.set_show_pill(cfg.ui.show_pill);
                         pill.set_reduced_motion(cfg.ui.reduced_motion);
                         eprintln!(
-                            "[babbles] settings saved ({} custom commands)",
+                            "[babbles] settings saved ({} replacements, {} custom commands)",
+                            replacements.len(),
                             commands.len()
                         );
                     }
-                    clear_settings = true;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     clear_settings = true;
@@ -263,9 +257,9 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         while let Ok(action) = ui_rx.try_recv() {
             match action {
                 UiAction::OpenSettings => {
-                    eprintln!("[babbles] opening settings window");
+                    eprintln!("[babbles] opening modern settings UI");
                     if settings_rx.is_none() {
-                        settings_rx = Some(babbles_platform::settings_ui::open_settings_window(
+                        settings_rx = Some(babbles_platform::settings_web::open_settings_web(
                             cfg.clone(),
                             list_input_devices(),
                         ));
@@ -728,6 +722,17 @@ fn engine_thread(
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn build_replacements(cfg: &Config) -> Vec<ReplacementRule> {
+    cfg.replacements
+        .iter()
+        .map(|r| ReplacementRule {
+            find: r.find.clone(),
+            replace: r.replace.clone(),
+        })
+        .collect()
 }
 
 #[cfg(windows)]

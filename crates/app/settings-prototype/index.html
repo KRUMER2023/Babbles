@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Babbles Settings</title>
+  <link rel="icon" href="/logo.ico" type="image/x-icon" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d12;
+      --surface: rgba(20, 23, 31, 0.92);
+      --card: rgba(28, 32, 43, 0.78);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #a78bfa;
+      --danger: #f87171;
+      --success: #4ade80;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      background:
+        radial-gradient(600px circle at 12% 10%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(700px circle at 88% 85%, rgba(167, 139, 250, 0.14), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      overflow: hidden;
+    }
+
+    .app {
+      width: 100%;
+      height: 100vh;
+      background: var(--surface);
+      display: grid;
+      grid-template-columns: 232px 1fr;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      border-right: 1px solid var(--border);
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: rgba(12, 14, 20, 0.5);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 6px 10px 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 10px;
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      object-fit: contain;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-strong);
+      padding: 2px;
+    }
+    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+
+    .nav-btn {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 10px 12px;
+      border-radius: 11px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease;
+      text-align: left;
+    }
+    .nav-btn:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+    .nav-btn.active {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(167, 139, 250, 0.18));
+      color: #fff;
+      border-color: rgba(56, 189, 248, 0.28);
+    }
+    .nav-icon { font-size: 15px; width: 18px; text-align: center; }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .status-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.7);
+    }
+
+    /* Main content */
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 26px 30px;
+    }
+    .page { display: none; animation: fadeIn 180ms ease; }
+    .page.active { display: block; }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    h2 { margin: 0 0 4px; font-size: 20px; font-weight: 700; letter-spacing: -0.2px; }
+    .desc { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .row:last-child { border-bottom: 0; padding-bottom: 2px; }
+    .row:first-child { padding-top: 2px; }
+    .row-label { font-size: 13.5px; font-weight: 600; }
+    .row-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    input[type="text"], select {
+      background: rgba(11, 13, 18, 0.78);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 8px 11px;
+      border-radius: 9px;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 140ms ease;
+    }
+    input[type="text"]:focus, select:focus { border-color: var(--accent); }
+    .hotkey-input { width: 176px; text-align: center; font-weight: 600; letter-spacing: 0.3px; }
+
+    .switch {
+      position: relative;
+      width: 44px;
+      height: 24px;
+      flex: 0 0 44px;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; inset: 0;
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 180ms ease;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 18px; height: 18px;
+      left: 3px; top: 3px;
+      background: #fff;
+      border-radius: 50%;
+      transition: transform 180ms cubic-bezier(0.22, 1.25, 0.36, 1);
+    }
+    .switch input:checked + .slider {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    }
+    .switch input:checked + .slider::before { transform: translateX(20px); }
+
+    .seg {
+      display: inline-flex;
+      background: rgba(11, 13, 18, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 5px 14px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg button.active { background: rgba(255, 255, 255, 0.12); color: #fff; }
+
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      font-size: 12.5px;
+      color: #e0f2fe;
+    }
+    .chip button {
+      border: 0; background: transparent; color: #7dd3fc;
+      cursor: pointer; font-size: 14px; line-height: 1; padding: 0;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    td { padding: 10px; border-bottom: 1px solid var(--border); word-break: break-word; }
+    tr.data-row { cursor: pointer; transition: background 120ms ease; }
+    tr.data-row:hover { background: rgba(255, 255, 255, 0.04); }
+    tr.data-row.selected { background: rgba(56, 189, 248, 0.12); }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .badge.open_app { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+    .badge.open_url { background: rgba(167, 139, 250, 0.2); color: #ddd6fe; }
+    .badge.keys { background: rgba(74, 222, 128, 0.16); color: #86efac; }
+
+    .editor-bar { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    .editor-bar input { flex: 1; min-width: 120px; }
+
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, transform 80ms ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.13); }
+    .btn:active { transform: scale(0.98); }
+    .btn.primary {
+      border: 0;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #0b0d12;
+      box-shadow: 0 6px 20px rgba(56, 189, 248, 0.3);
+    }
+    .btn.danger {
+      color: var(--danger);
+      border-color: rgba(248, 113, 113, 0.3);
+      background: rgba(248, 113, 113, 0.08);
+    }
+
+    .footer {
+      border-top: 1px solid var(--border);
+      padding: 14px 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(12, 14, 20, 0.6);
+    }
+    .saved-msg { font-size: 12.5px; color: var(--success); opacity: 0; transition: opacity 200ms ease; }
+    .saved-msg.show { opacity: 1; }
+    .empty { color: var(--muted); font-size: 12.5px; padding: 14px 10px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-logo" src="/logo.ico" alt="Babbles" />
+        <div>
+          <div class="brand-title">Babbles</div>
+          <div class="brand-sub">Offline Voice · v1</div>
+        </div>
+      </div>
+
+      <button class="nav-btn active" data-tab="general"><span class="nav-icon">⌘</span> General & Hotkeys</button>
+      <button class="nav-btn" data-tab="audio"><span class="nav-icon">🎙</span> Audio & Engine</button>
+      <button class="nav-btn" data-tab="glossary"><span class="nav-icon">✦</span> Glossary</button>
+      <button class="nav-btn" data-tab="replacements"><span class="nav-icon">⇄</span> Replacements</button>
+      <button class="nav-btn" data-tab="commands"><span class="nav-icon">⚡</span> Custom Commands</button>
+
+      <div class="sidebar-footer">
+        <span class="status-dot"></span>
+        <span id="modelLabel">Offline · Ready</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="content">
+        <section class="page active" id="page-general">
+          <h2>General & Hotkeys</h2>
+          <p class="desc">Configure your talk shortcuts and floating pill preferences.</p>
+
+          <div class="card">
+            <div class="row">
+              <div><div class="row-label">Push-to-talk</div><div class="row-sub">Hold to speak, release to insert</div></div>
+              <input class="hotkey-input" id="hkPtt" type="text" />
+            </div>
+            <div class="row">
+              <div><div class="row-label">Toggle talk</div><div class="row-sub">Press once to start, again to stop</div></div>
+              <input class="hotkey-input" id="hkToggle" type="text" />
+            </div>
+            <div class="row">
+              <div><div class="row-label">Command mode</div><div class="row-sub">Run user-defined custom commands only</div></div>
+              <input class="hotkey-input" id="hkCmd" type="text" />
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div><div class="row-label">Show floating pill</div><div class="row-sub">Compact dark capsule at the top center of your screen</div></div>
+              <label class="switch"><input type="checkbox" id="showPill" /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Reduced motion</div><div class="row-sub">Use a single steady bar instead of animated waveform bars</div></div>
+              <label class="switch"><input type="checkbox" id="reducedMotion" /><span class="slider"></span></label>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-audio">
+          <h2>Audio & Engine</h2>
+          <p class="desc">Tune microphone capture and local TinyASR decoding performance.</p>
+
+          <div class="card">
+            <div class="row">
+              <div><div class="row-label">Microphone</div><div class="row-sub">Input device used for dictation</div></div>
+              <select id="micSelect" style="width:260px"></select>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Pre-roll buffer</div><div class="row-sub">Keep <span id="prerollVal">300</span> ms in memory so your first word is never cut off</div></div>
+              <input type="range" id="prerollRange" min="0" max="600" step="50" value="300" />
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div><div class="row-label">CPU Threads</div><div class="row-sub">Worker threads for TinyASR decoding</div></div>
+              <div class="seg" id="threadsSeg">
+                <button data-v="1">1</button><button data-v="2">2</button><button data-v="4">4</button>
+              </div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Beam width</div><div class="row-sub">1 is fastest greedy; 4 improves accuracy</div></div>
+              <div class="seg" id="beamSeg">
+                <button data-v="1">1</button><button data-v="4">4</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-glossary">
+          <h2>Glossary</h2>
+          <p class="desc">Bias recognition toward names, libraries, and technical words you use often.</p>
+          <div class="card">
+            <div class="chip-wrap" id="chipWrap"></div>
+            <div class="editor-bar">
+              <input type="text" id="glossaryInput" placeholder="Add a word or phrase (e.g. TinyASR, Rust)..." />
+              <button class="btn primary" id="addGlossary" type="button">Add Phrase</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-replacements">
+          <h2>Text Replacements</h2>
+          <p class="desc">Whole-word, case-insensitive replacements applied to final dictated text only.</p>
+          <div class="card">
+            <table>
+              <thead><tr><th>Find</th><th>Replace With</th></tr></thead>
+              <tbody id="repBody"></tbody>
+            </table>
+            <div class="editor-bar">
+              <input type="text" id="repFind" placeholder="Find (e.g. tiny asr)" />
+              <input type="text" id="repVal" placeholder="Replace (e.g. TinyASR)" />
+              <button class="btn primary" id="repAdd" type="button">Add</button>
+              <button class="btn" id="repUpdate" type="button">Update</button>
+              <button class="btn danger" id="repDelete" type="button">Delete</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-commands">
+          <h2>Custom Commands</h2>
+          <p class="desc">Speak these exact phrases in Command mode. Never runs speech in a shell.</p>
+          <div class="card">
+            <table>
+              <thead><tr><th>Phrase</th><th>Action</th><th>Target</th></tr></thead>
+              <tbody id="cmdBody"></tbody>
+            </table>
+            <div class="editor-bar">
+              <input type="text" id="cmdPhrase" placeholder="Phrase (e.g. open notepad)" />
+              <select id="cmdAction">
+                <option value="open_app">open_app</option>
+                <option value="open_url">open_url</option>
+                <option value="keys">keys</option>
+              </select>
+              <input type="text" id="cmdTarget" placeholder="Target (e.g. notepad.exe or PrtSc)" />
+              <button class="btn primary" id="cmdAdd" type="button">Add</button>
+              <button class="btn" id="cmdUpdate" type="button">Update</button>
+              <button class="btn danger" id="cmdDelete" type="button">Delete</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="footer">
+        <span class="saved-msg" id="savedMsg">✓ Saved & applied to Babbles</span>
+        <div style="display:flex; gap:8px;">
+          <button class="btn" type="button" id="closeBtn">Close</button>
+          <button class="btn primary" type="button" id="saveBtn">Save & Apply</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    let cfg = null;
+    let repSel = -1;
+    let cmdSel = -1;
+
+    // Navigation
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('page-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    function setSeg(id, val) {
+      document.querySelectorAll(`#${id} button`).forEach(b => {
+        b.classList.toggle('active', Number(b.dataset.v) === Number(val));
+      });
+    }
+    function getSeg(id) {
+      const act = document.querySelector(`#${id} button.active`);
+      return act ? Number(act.dataset.v) : 2;
+    }
+    document.querySelectorAll('.seg').forEach(group => {
+      group.addEventListener('click', e => {
+        if (e.target.tagName !== 'BUTTON') return;
+        group.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+        e.target.classList.add('active');
+      });
+    });
+
+    const prerollRange = document.getElementById('prerollRange');
+    prerollRange.addEventListener('input', () => {
+      document.getElementById('prerollVal').textContent = prerollRange.value;
+    });
+
+    function renderGlossary() {
+      const wrap = document.getElementById('chipWrap');
+      wrap.innerHTML = '';
+      if (!cfg.glossary.phrases.length) {
+        wrap.innerHTML = '<div class="empty">No glossary phrases yet.</div>';
+        return;
+      }
+      cfg.glossary.phrases.forEach((g, idx) => {
+        const el = document.createElement('span');
+        el.className = 'chip';
+        el.append(document.createTextNode(g + ' '));
+        const b = document.createElement('button');
+        b.textContent = '×';
+        b.onclick = () => { cfg.glossary.phrases.splice(idx, 1); renderGlossary(); };
+        el.appendChild(b);
+        wrap.appendChild(el);
+      });
+    }
+    document.getElementById('addGlossary').onclick = () => {
+      const inp = document.getElementById('glossaryInput');
+      const v = inp.value.trim();
+      if (v && !cfg.glossary.phrases.includes(v)) {
+        cfg.glossary.phrases.push(v);
+        inp.value = '';
+        renderGlossary();
+      }
+    };
+    document.getElementById('glossaryInput').addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('addGlossary').click(); }
+    });
+
+    function renderReplacements() {
+      const body = document.getElementById('repBody');
+      body.innerHTML = '';
+      if (!cfg.replacements.length) {
+        body.innerHTML = '<tr><td colspan="2" class="empty">No replacements yet.</td></tr>';
+        return;
+      }
+      cfg.replacements.forEach((r, i) => {
+        const tr = document.createElement('tr');
+        tr.className = 'data-row' + (i === repSel ? ' selected' : '');
+        const td1 = document.createElement('td'); td1.textContent = r.find;
+        const td2 = document.createElement('td'); td2.textContent = r.replace;
+        tr.append(td1, td2);
+        tr.onclick = () => {
+          repSel = i;
+          document.getElementById('repFind').value = r.find;
+          document.getElementById('repVal').value = r.replace;
+          renderReplacements();
+        };
+        body.appendChild(tr);
+      });
+    }
+    document.getElementById('repAdd').onclick = () => {
+      const find = document.getElementById('repFind').value.trim();
+      const replace = document.getElementById('repVal').value.trim();
+      if (!find) return;
+      cfg.replacements.push({ find, replace });
+      document.getElementById('repFind').value = '';
+      document.getElementById('repVal').value = '';
+      renderReplacements();
+    };
+    document.getElementById('repUpdate').onclick = () => {
+      if (repSel < 0) return;
+      cfg.replacements[repSel] = {
+        find: document.getElementById('repFind').value.trim(),
+        replace: document.getElementById('repVal').value.trim()
+      };
+      renderReplacements();
+    };
+    document.getElementById('repDelete').onclick = () => {
+      if (repSel < 0) return;
+      cfg.replacements.splice(repSel, 1);
+      repSel = -1;
+      document.getElementById('repFind').value = '';
+      document.getElementById('repVal').value = '';
+      renderReplacements();
+    };
+
+    function renderCommands() {
+      const body = document.getElementById('cmdBody');
+      body.innerHTML = '';
+      if (!cfg.commands.length) {
+        body.innerHTML = '<tr><td colspan="3" class="empty">No custom commands yet.</td></tr>';
+        return;
+      }
+      cfg.commands.forEach((c, i) => {
+        const tr = document.createElement('tr');
+        tr.className = 'data-row' + (i === cmdSel ? ' selected' : '');
+        const td1 = document.createElement('td'); td1.textContent = c.phrase;
+        const td2 = document.createElement('td');
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + c.action;
+        badge.textContent = c.action;
+        td2.appendChild(badge);
+        const td3 = document.createElement('td'); td3.textContent = c.target;
+        tr.append(td1, td2, td3);
+        tr.onclick = () => {
+          cmdSel = i;
+          document.getElementById('cmdPhrase').value = c.phrase;
+          document.getElementById('cmdAction').value = c.action;
+          document.getElementById('cmdTarget').value = c.target;
+          renderCommands();
+        };
+        body.appendChild(tr);
+      });
+    }
+    document.getElementById('cmdAdd').onclick = () => {
+      const phrase = document.getElementById('cmdPhrase').value.trim();
+      const action = document.getElementById('cmdAction').value;
+      const target = document.getElementById('cmdTarget').value.trim();
+      if (!phrase || !target) return;
+      cfg.commands.push({ phrase, action, target });
+      document.getElementById('cmdPhrase').value = '';
+      document.getElementById('cmdTarget').value = '';
+      renderCommands();
+    };
+    document.getElementById('cmdUpdate').onclick = () => {
+      if (cmdSel < 0) return;
+      cfg.commands[cmdSel] = {
+        phrase: document.getElementById('cmdPhrase').value.trim(),
+        action: document.getElementById('cmdAction').value,
+        target: document.getElementById('cmdTarget').value.trim()
+      };
+      renderCommands();
+    };
+    document.getElementById('cmdDelete').onclick = () => {
+      if (cmdSel < 0) return;
+      cfg.commands.splice(cmdSel, 1);
+      cmdSel = -1;
+      document.getElementById('cmdPhrase').value = '';
+      document.getElementById('cmdTarget').value = '';
+      renderCommands();
+    };
+
+    async function loadState() {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      cfg = data.config;
+      document.getElementById('modelLabel').textContent = `Model: ${cfg.engine.model} · Offline`;
+      document.getElementById('hkPtt').value = cfg.hotkeys.push_to_talk;
+      document.getElementById('hkToggle').value = cfg.hotkeys.toggle;
+      document.getElementById('hkCmd').value = cfg.hotkeys.command;
+      document.getElementById('showPill').checked = cfg.ui.show_pill;
+      document.getElementById('reducedMotion').checked = cfg.ui.reduced_motion;
+      prerollRange.value = cfg.audio.preroll_ms;
+      document.getElementById('prerollVal').textContent = cfg.audio.preroll_ms;
+      setSeg('threadsSeg', cfg.engine.threads);
+      setSeg('beamSeg', cfg.engine.beam);
+
+      const micSelect = document.getElementById('micSelect');
+      micSelect.innerHTML = '';
+      const list = ['default', ...(data.mics || []).filter(m => m !== 'default')];
+      list.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        opt.selected = m === cfg.audio.device;
+        micSelect.appendChild(opt);
+      });
+
+      renderGlossary();
+      renderReplacements();
+      renderCommands();
+    }
+
+    document.getElementById('saveBtn').onclick = async () => {
+      if (!cfg) return;
+      cfg.hotkeys.push_to_talk = document.getElementById('hkPtt').value.trim();
+      cfg.hotkeys.toggle = document.getElementById('hkToggle').value.trim();
+      cfg.hotkeys.command = document.getElementById('hkCmd').value.trim();
+      cfg.ui.show_pill = document.getElementById('showPill').checked;
+      cfg.ui.reduced_motion = document.getElementById('reducedMotion').checked;
+      cfg.audio.device = document.getElementById('micSelect').value;
+      cfg.audio.preroll_ms = Number(prerollRange.value);
+      cfg.engine.threads = getSeg('threadsSeg');
+      cfg.engine.beam = getSeg('beamSeg');
+
+      const res = await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cfg)
+      });
+      if (res.ok) {
+        const msg = document.getElementById('savedMsg');
+        msg.classList.add('show');
+        setTimeout(() => msg.classList.remove('show'), 2200);
+      }
+    };
+
+    document.getElementById('closeBtn').onclick = async () => {
+      try { await fetch('/api/close', { method: 'POST' }); } catch {}
+      window.close();
+    };
+
+    window.addEventListener('beforeunload', () => {
+      navigator.sendBeacon('/api/close');
+    });
+
+    loadState();
+  </script>
+</body>
+</html>

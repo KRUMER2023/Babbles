@@ -6,6 +6,8 @@
 pub mod overlay;
 #[cfg(windows)]
 pub mod settings_ui;
+#[cfg(windows)]
+pub mod settings_web;
 pub mod shortcut;
 #[cfg(windows)]
 pub mod win;
