@@ -267,6 +267,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     if settings_rx.is_none() {
                         settings_rx = Some(babbles_platform::settings_ui::open_settings_window(
                             cfg.clone(),
+                            list_input_devices(),
                         ));
                     }
                 }

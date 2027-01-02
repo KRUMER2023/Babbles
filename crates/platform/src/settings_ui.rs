@@ -53,6 +53,7 @@ const ID_CMD_DELETE: usize = 226;
 
 const ID_SAVE: usize = 240;
 const ID_CANCEL: usize = 241;
+const ID_MIC: usize = 242;
 
 const BST_CHECKED: usize = 1;
 const LVN_FIRST: u32 = 0u32.wrapping_sub(100);
@@ -71,6 +72,8 @@ struct SettingsState {
     hwnd_threads: HWND,
     hwnd_beam: HWND,
     hwnd_preroll: HWND,
+    hwnd_mic: HWND,
+    mics: Vec<String>,
     hwnd_show_pill: HWND,
     hwnd_reduced: HWND,
     hwnd_glossary: HWND,
@@ -87,15 +90,18 @@ thread_local! {
 
 /// Open the native Settings window on a background thread.
 /// Returns a receiver that yields the updated `Config` when the user clicks Save & Apply.
-pub fn open_settings_window(initial: Config) -> mpsc::Receiver<Config> {
+pub fn open_settings_window(
+    initial: Config,
+    available_mics: Vec<String>,
+) -> mpsc::Receiver<Config> {
     let (tx, rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("babbles-settings".to_string())
-        .spawn(move || run_settings_window(initial, tx));
+        .spawn(move || run_settings_window(initial, available_mics, tx));
     rx
 }
 
-fn run_settings_window(cfg: Config, tx: mpsc::Sender<Config>) {
+fn run_settings_window(cfg: Config, available_mics: Vec<String>, tx: mpsc::Sender<Config>) {
     // SAFETY: Initializes common controls, creates a Win32 window and child controls on this thread.
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
@@ -233,6 +239,51 @@ fn run_settings_window(cfg: Config, tx: mpsc::Sender<Config>) {
             24,
             ID_PREROLL,
             font,
+        );
+        make_label(hwnd, h, w!("Mic:"), 414, 52, 34, 22, font);
+        let hwnd_mic = CreateWindowExW(
+            Default::default(),
+            w!("COMBOBOX"),
+            w!(""),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            448,
+            50,
+            160,
+            160,
+            Some(hwnd),
+            Some(HMENU(ID_MIC as *mut core::ffi::c_void)),
+            Some(h),
+            None,
+        )
+        .unwrap_or_default();
+        apply_font(hwnd_mic, font);
+        let mut mic_choices = vec!["default".to_string()];
+        for m in available_mics {
+            if m != "default" && !mic_choices.contains(&m) {
+                mic_choices.push(m);
+            }
+        }
+        for m in &mic_choices {
+            let wm = to_wide(m);
+            SendMessageW(
+                hwnd_mic,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(wm.as_ptr() as isize)),
+            );
+        }
+        let mic_idx = mic_choices
+            .iter()
+            .position(|m| m == &cfg.audio.device)
+            .unwrap_or(0);
+        SendMessageW(
+            hwnd_mic,
+            CB_SETCURSEL,
+            Some(WPARAM(mic_idx)),
+            Some(LPARAM(0)),
         );
 
         // UI checkboxes
@@ -407,6 +458,8 @@ fn run_settings_window(cfg: Config, tx: mpsc::Sender<Config>) {
                 hwnd_threads,
                 hwnd_beam,
                 hwnd_preroll,
+                hwnd_mic,
+                mics: mic_choices,
                 hwnd_show_pill,
                 hwnd_reduced,
                 hwnd_glossary,
@@ -677,6 +730,12 @@ fn collect_config() -> Option<Config> {
         }
         if let Ok(p) = get_text(st.hwnd_preroll).trim().parse::<u32>() {
             cfg.audio.preroll_ms = p.clamp(0, 1000);
+        }
+        // SAFETY: Queries selected microphone index from ComboBox on this thread.
+        let mic_idx =
+            unsafe { SendMessageW(st.hwnd_mic, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 };
+        if let Some(m) = st.mics.get(mic_idx as usize) {
+            cfg.audio.device = m.clone();
         }
         cfg.ui.show_pill = is_checked(st.hwnd_show_pill);
         cfg.ui.reduced_motion = is_checked(st.hwnd_reduced);
