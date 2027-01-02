@@ -401,6 +401,94 @@ pub fn copy_to_clipboard(text: &str) -> bool {
     write_clipboard_text(text)
 }
 
+/// Launch an executable directly (never via a shell).
+pub fn open_app(path: &str) -> Result<(), String> {
+    std::process::Command::new(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("failed to launch '{path}': {e}"))
+}
+
+/// Open an `http://` or `https://` URL using the OS default browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("only http:// and https:// URLs are allowed".to_string());
+    }
+    let wide: Vec<u16> = url
+        .trim()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: Calls ShellExecuteW with "open" and a validated http/https URL.
+    let res = unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            windows::core::PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err("failed to open URL".to_string())
+    }
+}
+
+/// Press a named key combination (e.g. `"Ctrl+C"`, `"Ctrl+Shift+T"`).
+pub fn press_shortcut(spec: &str) -> Result<(), String> {
+    let sc = Shortcut::parse(spec)?;
+    let mut inputs = Vec::new();
+    let push_key = |list: &mut Vec<INPUT>, vk: VIRTUAL_KEY, up: bool| {
+        list.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    };
+    if sc.ctrl {
+        push_key(&mut inputs, VK_CONTROL, false);
+    }
+    if sc.alt {
+        push_key(&mut inputs, VK_MENU, false);
+    }
+    if sc.shift {
+        push_key(&mut inputs, VK_SHIFT, false);
+    }
+    push_key(&mut inputs, VIRTUAL_KEY(sc.vk as u16), false);
+    push_key(&mut inputs, VIRTUAL_KEY(sc.vk as u16), true);
+    if sc.shift {
+        push_key(&mut inputs, VK_SHIFT, true);
+    }
+    if sc.alt {
+        push_key(&mut inputs, VK_MENU, true);
+    }
+    if sc.ctrl {
+        push_key(&mut inputs, VK_CONTROL, true);
+    }
+    // SAFETY: `inputs` is a contiguous slice of initialized `INPUT` structs.
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize == inputs.len() {
+        Ok(())
+    } else {
+        Err("SendInput failed for shortcut".to_string())
+    }
+}
+
 fn write_clipboard_text(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = wide.len() * std::mem::size_of::<u16>();

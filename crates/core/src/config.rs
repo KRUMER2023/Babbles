@@ -14,6 +14,24 @@ pub struct Config {
     pub toggle: ToggleConfig,
     pub glossary: GlossaryConfig,
     pub ui: UiConfig,
+    pub replacements: Vec<ReplacementEntry>,
+    pub commands: Vec<CommandEntry>,
+}
+
+/// Whole-word, case-insensitive text replacement entry in TOML config.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementEntry {
+    pub find: String,
+    pub replace: String,
+}
+
+/// User-defined voice command entry in TOML config.
+/// `action` is one of `"open_app"`, `"open_url"`, or `"keys"`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandEntry {
+    pub phrase: String,
+    pub action: String,
+    pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

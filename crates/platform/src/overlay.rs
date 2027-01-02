@@ -25,14 +25,15 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, GetSystemMetrics, IDC_ARROW, IDI_APPLICATION, KillTimer,
-    LoadCursorW, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostQuitMessage,
-    RegisterClassW, SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SetForegroundWindow, SetTimer,
-    ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetMessageW, GetSystemMetrics, HICON, IDC_ARROW, IDI_APPLICATION, IMAGE_ICON,
+    KillTimer, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadIconW, LoadImageW, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SW_HIDE,
+    SW_SHOWNOACTIVATE, SetForegroundWindow, SetTimer, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
+    WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const TIMER_ID: usize = 1;
@@ -352,14 +353,15 @@ fn run_ui_thread(tx: mpsc::Sender<UiAction>) {
 }
 
 unsafe fn add_tray_icon(hwnd: HWND) {
+    // SAFETY: Loads babbles_logo.ico if present, otherwise falls back to IDI_APPLICATION.
+    let custom_icon = unsafe { load_tray_icon() };
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        // SAFETY: Loads the standard system application icon.
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() },
+        hIcon: custom_icon,
         ..Default::default()
     };
     let tip = "Babbles — Offline Dictation";
@@ -370,6 +372,43 @@ unsafe fn add_tray_icon(hwnd: HWND) {
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
+}
+
+unsafe fn load_tray_icon() -> HICON {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("babbles_logo.ico"));
+    }
+    candidates.push(std::path::PathBuf::from("babbles_logo.ico"));
+
+    for path in candidates {
+        if path.exists() {
+            let wide: Vec<u16> = path
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: `wide` is null-terminated UTF-16 path to an existing `.ico` file.
+            if let Ok(handle) = unsafe {
+                LoadImageW(
+                    None,
+                    PCWSTR(wide.as_ptr()),
+                    IMAGE_ICON,
+                    0,
+                    0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                )
+            } && !handle.is_invalid()
+            {
+                return HICON(handle.0);
+            }
+        }
+    }
+
+    // SAFETY: Fallback to standard system application icon.
+    unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() }
 }
 
 unsafe fn remove_tray_icon(hwnd: HWND) {

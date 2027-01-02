@@ -12,6 +12,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use babbles_actions::{
+    CommandAction, CommandRule, ReplacementRule, apply_replacements, match_command,
+};
 use babbles_audio::{CaptureStream, LevelMeter, MonoResampler, PreRollBuffer, list_input_devices};
 use babbles_core::{
     Config, ControllerCommand, ControllerEvent, LoadOutcome, PillVisual, SessionController,
@@ -196,13 +199,45 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         })
         .expect("failed to spawn output thread");
 
+    let replacements: Vec<ReplacementRule> = cfg
+        .replacements
+        .iter()
+        .map(|r| ReplacementRule {
+            find: r.find.clone(),
+            replace: r.replace.clone(),
+        })
+        .collect();
+    let commands: Vec<CommandRule> = cfg
+        .commands
+        .iter()
+        .filter_map(|c| {
+            let action = match c.action.as_str() {
+                "open_app" => CommandAction::OpenApp {
+                    path: c.target.clone(),
+                },
+                "open_url" => CommandAction::OpenUrl {
+                    url: c.target.clone(),
+                },
+                "keys" => CommandAction::Keys {
+                    shortcut: c.target.clone(),
+                },
+                _ => return None,
+            };
+            Some(CommandRule {
+                phrase: c.phrase.clone(),
+                action,
+            })
+        })
+        .collect();
+
     let mut ctrl = SessionController::new(cfg.toggle.silence_timeout_s * 1000);
     let mut paused = false;
+    let mut command_mode = false;
     let mut pill_reset_at: Option<Instant> = None;
     let mut last_target_hwnd = 0_u64;
     eprintln!(
-        "[babbles] running with pill & tray. Hold {} (PTT), press {} (Toggle), Esc (Cancel).",
-        cfg.hotkeys.push_to_talk, cfg.hotkeys.toggle
+        "[babbles] running with pill & tray. Hold {} (PTT), press {} (Toggle), {} (Command), Esc (Cancel).",
+        cfg.hotkeys.push_to_talk, cfg.hotkeys.toggle, cfg.hotkeys.command
     );
 
     loop {
@@ -297,8 +332,19 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                         is_repeat: false,
                     })
                 }
-                HotkeyEvent::Esc => ctrl.handle(ControllerEvent::EscPressed),
-                HotkeyEvent::CommandDown => Vec::new(),
+                HotkeyEvent::Esc => {
+                    command_mode = false;
+                    ctrl.handle(ControllerEvent::EscPressed)
+                }
+                HotkeyEvent::CommandDown => {
+                    command_mode = true;
+                    last_target_hwnd = foreground_window();
+                    ctrl.handle(ControllerEvent::TogglePressed {
+                        now_ms: now_ms(),
+                        target_window: last_target_hwnd,
+                        is_repeat: false,
+                    })
+                }
             };
             dispatch_commands(cmds, &eng_tx, &ins_tx, &pill, &mut pill_reset_at);
         }
@@ -333,7 +379,48 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                         "[babbles] s{session_id} finalized ({} chars)",
                         text.chars().count()
                     );
-                    ctrl.handle(ControllerEvent::FinalText { session_id, text })
+                    if command_mode {
+                        command_mode = false;
+                        // Cancel active controller state without typing the command text.
+                        let _ = ctrl.handle(ControllerEvent::EscPressed);
+                        if let Some(action) = match_command(&text, &commands) {
+                            let res = match action {
+                                CommandAction::OpenApp { path } => {
+                                    babbles_platform::win::open_app(path)
+                                }
+                                CommandAction::OpenUrl { url } => {
+                                    babbles_platform::win::open_url(url)
+                                }
+                                CommandAction::Keys { shortcut } => {
+                                    babbles_platform::win::press_shortcut(shortcut)
+                                }
+                            };
+                            match res {
+                                Ok(()) => {
+                                    eprintln!("[babbles] command executed");
+                                    pill.set_state(PillState::Success);
+                                    pill_reset_at =
+                                        Some(Instant::now() + Duration::from_millis(900));
+                                }
+                                Err(err) => {
+                                    eprintln!("[babbles] command failed: {err}");
+                                    pill.set_state(PillState::Failure);
+                                    pill_reset_at = Some(Instant::now() + Duration::from_secs(2));
+                                }
+                            }
+                        } else {
+                            eprintln!("[babbles] unknown command");
+                            pill.set_state(PillState::Failure);
+                            pill_reset_at = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                        Vec::new()
+                    } else {
+                        let replaced = apply_replacements(&text, &replacements);
+                        ctrl.handle(ControllerEvent::FinalText {
+                            session_id,
+                            text: replaced,
+                        })
+                    }
                 }
                 EngineOut::DeviceError(err) => {
                     eprintln!("[babbles] audio error: {err}");
