@@ -62,11 +62,7 @@
     .brand-logo {
       width: 34px;
       height: 34px;
-      border-radius: 10px;
       object-fit: contain;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--border-strong);
-      padding: 2px;
     }
     .brand-title { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; }
     .brand-sub { font-size: 11px; color: var(--muted); }
@@ -318,7 +314,7 @@
 
       <div class="sidebar-footer">
         <span class="status-dot"></span>
-        <span id="modelLabel">Offline · Ready</span>
+        <span id="modelLabel">Ready</span>
       </div>
     </aside>
 
@@ -626,7 +622,7 @@
       const res = await fetch('/api/state');
       const data = await res.json();
       cfg = data.config;
-      document.getElementById('modelLabel').textContent = `Model: ${cfg.engine.model} · Offline`;
+      document.getElementById('modelLabel').textContent = `Model: ${cfg.engine.model} · Ready`;
       document.getElementById('hkPtt').value = cfg.hotkeys.push_to_talk;
       document.getElementById('hkToggle').value = cfg.hotkeys.toggle;
       document.getElementById('hkCmd').value = cfg.hotkeys.command;
