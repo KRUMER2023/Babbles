@@ -41,6 +41,8 @@ pub struct UiConfig {
     pub reduced_motion: bool,
     /// When false, the floating recording pill window is hidden (tray & hotkeys still work).
     pub show_pill: bool,
+    /// When true, allocates/shows the log console terminal window.
+    pub show_terminal: bool,
 }
 
 impl Default for UiConfig {
@@ -48,6 +50,7 @@ impl Default for UiConfig {
         Self {
             reduced_motion: false,
             show_pill: true,
+            show_terminal: false,
         }
     }
 }

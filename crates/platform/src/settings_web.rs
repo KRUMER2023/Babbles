@@ -34,16 +34,30 @@ pub struct SettingsHandle {
 }
 
 impl SettingsHandle {
-    /// Immediately close the Settings window and stop the server thread.
+    /// Immediately close the Settings window (entire Edge process tree) and stop the server thread.
     pub fn close(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut proc_handle) = guard.take()
         {
-            let _ = proc_handle.kill();
-            let _ = proc_handle.wait();
+            kill_process_tree(&mut proc_handle);
         }
     }
+}
+
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pid = child.id().to_string();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl Drop for SettingsHandle {
@@ -110,8 +124,7 @@ fn run_server(
     if let Ok(mut guard) = child.lock()
         && let Some(mut proc_handle) = guard.take()
     {
-        let _ = proc_handle.kill();
-        let _ = proc_handle.wait();
+        kill_process_tree(&mut proc_handle);
     }
 }
 
@@ -197,7 +210,8 @@ fn launch_app_window(url: &str) -> Option<Child> {
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ];
-    let profile_dir = std::env::temp_dir().join("babbles-settings-profile");
+    let profile_dir =
+        std::env::temp_dir().join(format!("babbles-settings-profile-{}", std::process::id()));
     for exe in edge_paths {
         if Path::new(exe).exists()
             && let Ok(child) = std::process::Command::new(exe)

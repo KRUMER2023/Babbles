@@ -401,6 +401,27 @@ pub fn copy_to_clipboard(text: &str) -> bool {
     write_clipboard_text(text)
 }
 
+/// Allocate/show or hide/free the console log window.
+pub fn set_console_visible(show: bool) {
+    use windows::Win32::System::Console::{AllocConsole, FreeConsole, GetConsoleWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
+
+    // SAFETY: Standard Win32 console allocation/visibility APIs.
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if show {
+            if hwnd.0.is_null() {
+                let _ = AllocConsole();
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+        } else if !hwnd.0.is_null() {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = FreeConsole();
+        }
+    }
+}
+
 /// Launch an executable directly (never via a shell).
 pub fn open_app(path: &str) -> Result<(), String> {
     std::process::Command::new(path)

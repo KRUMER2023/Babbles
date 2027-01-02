@@ -348,6 +348,10 @@
               <div><div class="row-label">Reduced motion</div><div class="row-sub">Use a single steady bar instead of animated waveform bars</div></div>
               <label class="switch"><input type="checkbox" id="reducedMotion" /><span class="slider"></span></label>
             </div>
+            <div class="row">
+              <div><div class="row-label">Show log terminal</div><div class="row-sub">Display the console log window for debugging</div></div>
+              <label class="switch"><input type="checkbox" id="showTerminal" /><span class="slider"></span></label>
+            </div>
           </div>
         </section>
 
@@ -361,8 +365,11 @@
               <select id="micSelect" style="width:260px"></select>
             </div>
             <div class="row">
-              <div><div class="row-label">Pre-roll buffer</div><div class="row-sub">Keep <span id="prerollVal">300</span> ms in memory so your first word is never cut off</div></div>
-              <input type="range" id="prerollRange" min="0" max="600" step="50" value="300" />
+              <div><div class="row-label">Pre-roll buffer</div><div class="row-sub">Keep audio in memory so your first word is never cut off</div></div>
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span class="badge open_app" id="prerollBadge" style="min-width:60px; text-align:center;">300 ms</span>
+                <input type="range" id="prerollRange" min="0" max="600" step="50" value="300" />
+              </div>
             </div>
           </div>
 
@@ -480,7 +487,7 @@
 
     const prerollRange = document.getElementById('prerollRange');
     prerollRange.addEventListener('input', () => {
-      document.getElementById('prerollVal').textContent = prerollRange.value;
+      document.getElementById('prerollBadge').textContent = `${prerollRange.value} ms`;
     });
 
     function renderGlossary() {
@@ -628,8 +635,9 @@
       document.getElementById('hkCmd').value = cfg.hotkeys.command;
       document.getElementById('showPill').checked = cfg.ui.show_pill;
       document.getElementById('reducedMotion').checked = cfg.ui.reduced_motion;
+      document.getElementById('showTerminal').checked = cfg.ui.show_terminal;
       prerollRange.value = cfg.audio.preroll_ms;
-      document.getElementById('prerollVal').textContent = cfg.audio.preroll_ms;
+      document.getElementById('prerollBadge').textContent = `${cfg.audio.preroll_ms} ms`;
       setSeg('threadsSeg', cfg.engine.threads);
       setSeg('beamSeg', cfg.engine.beam);
 
@@ -656,6 +664,7 @@
       cfg.hotkeys.command = document.getElementById('hkCmd').value.trim();
       cfg.ui.show_pill = document.getElementById('showPill').checked;
       cfg.ui.reduced_motion = document.getElementById('reducedMotion').checked;
+      cfg.ui.show_terminal = document.getElementById('showTerminal').checked;
       cfg.audio.device = document.getElementById('micSelect').value;
       cfg.audio.preroll_ms = Number(prerollRange.value);
       cfg.engine.threads = getSeg('threadsSeg');

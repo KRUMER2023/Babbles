@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Babbles v1 Windows dictation runner (M2.6).
 //!
 //! Wires `babbles-core` (state machine + config), `babbles-audio` (capture + ring +
@@ -126,6 +127,7 @@ fn main() {
 
 #[cfg(windows)]
 fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
+    babbles_platform::win::set_console_visible(cfg.ui.show_terminal);
     let t_start = Instant::now();
     let now_ms = || t_start.elapsed().as_millis() as u64;
 
@@ -237,6 +239,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                         commands = build_commands(&cfg);
                         pill.set_show_pill(cfg.ui.show_pill);
                         pill.set_reduced_motion(cfg.ui.reduced_motion);
+                        babbles_platform::win::set_console_visible(cfg.ui.show_terminal);
                         eprintln!(
                             "[babbles] settings saved ({} replacements, {} custom commands)",
                             replacements.len(),
