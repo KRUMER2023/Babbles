@@ -147,6 +147,9 @@ fn handle_connection(
         ("GET", "/logo.ico") | ("GET", "/favicon.ico") => {
             send_response(&mut stream, "200 OK", "image/x-icon", LOGO_ICO);
         }
+        ("GET", "/api/ping") => {
+            send_response(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
         ("GET", "/api/state") => {
             let state = UiState { config: cfg, mics };
             let body = serde_json::to_vec(&state).unwrap_or_else(|_| b"{}".to_vec());
@@ -197,11 +200,15 @@ fn launch_app_window(url: &str) -> Option<Child> {
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ];
+    let profile_dir = std::env::temp_dir().join("babbles-settings-profile");
     for exe in edge_paths {
         if Path::new(exe).exists()
             && let Ok(child) = std::process::Command::new(exe)
+                .arg(format!("--user-data-dir={}", profile_dir.display()))
                 .arg(format!("--app={url}"))
                 .arg("--window-size=1020,720")
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
                 .spawn()
         {
             return Some(child);

@@ -682,6 +682,16 @@
       navigator.sendBeacon('/api/close');
     });
 
+    // Heartbeat: if Babbles quits, close the Settings window automatically.
+    setInterval(async () => {
+      try {
+        const r = await fetch('/api/ping', { cache: 'no-store' });
+        if (!r.ok) window.close();
+      } catch {
+        window.close();
+      }
+    }, 1000);
+
     loadState();
   </script>
 </body>
