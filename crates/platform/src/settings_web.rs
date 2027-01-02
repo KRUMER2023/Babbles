@@ -7,8 +7,11 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::mpsc;
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use babbles_core::Config;
 use serde::Serialize;
@@ -22,31 +25,93 @@ struct UiState<'a> {
     mics: &'a [String],
 }
 
-/// Open the modern HTML Settings UI on an ephemeral loopback port.
-/// Returns a receiver yielding updated `Config` values whenever the user clicks Save & Apply.
-pub fn open_settings_web(initial: Config, available_mics: Vec<String>) -> mpsc::Receiver<Config> {
-    let (tx, rx) = mpsc::channel();
-    let _ = thread::Builder::new()
-        .name("babbles-settings-ui".to_string())
-        .spawn(move || run_server(initial, available_mics, tx));
-    rx
+/// Handle to the open modern Settings UI window and loopback server thread.
+/// Closing or dropping this handle terminates the Edge app window and stops the thread.
+pub struct SettingsHandle {
+    pub rx: mpsc::Receiver<Config>,
+    shutdown: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
 }
 
-fn run_server(mut cfg: Config, mics: Vec<String>, tx: mpsc::Sender<Config>) {
+impl SettingsHandle {
+    /// Immediately close the Settings window and stop the server thread.
+    pub fn close(&self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut proc_handle) = guard.take()
+        {
+            let _ = proc_handle.kill();
+            let _ = proc_handle.wait();
+        }
+    }
+}
+
+impl Drop for SettingsHandle {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Open the modern HTML Settings UI on an ephemeral loopback port.
+pub fn open_settings_web(initial: Config, available_mics: Vec<String>) -> SettingsHandle {
+    let (tx, rx) = mpsc::channel();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let child = Arc::new(Mutex::new(None));
+
+    let shutdown_bg = Arc::clone(&shutdown);
+    let child_bg = Arc::clone(&child);
+    let _ = thread::Builder::new()
+        .name("babbles-settings-ui".to_string())
+        .spawn(move || run_server(initial, available_mics, tx, shutdown_bg, child_bg));
+
+    SettingsHandle {
+        rx,
+        shutdown,
+        child,
+    }
+}
+
+fn run_server(
+    mut cfg: Config,
+    mics: Vec<String>,
+    tx: mpsc::Sender<Config>,
+    shutdown: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+) {
     let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
         return;
     };
+    let _ = listener.set_nonblocking(true);
     let Ok(addr) = listener.local_addr() else {
         return;
     };
     let url = format!("http://127.0.0.1:{}/", addr.port());
-    launch_app_window(&url);
+    if let Some(proc_handle) = launch_app_window(&url)
+        && let Ok(mut guard) = child.lock()
+    {
+        *guard = Some(proc_handle);
+    }
 
-    for stream in listener.incoming().flatten() {
-        let should_stop = handle_connection(stream, &mut cfg, &mics, &tx);
-        if should_stop {
-            break;
+    while !shutdown.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                if handle_connection(stream, &mut cfg, &mics, &tx) {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break,
         }
+    }
+
+    if let Ok(mut guard) = child.lock()
+        && let Some(mut proc_handle) = guard.take()
+    {
+        let _ = proc_handle.kill();
+        let _ = proc_handle.wait();
     }
 }
 
@@ -127,24 +192,24 @@ fn send_response(stream: &mut TcpStream, status: &str, content_type: &str, body:
     let _ = stream.flush();
 }
 
-fn launch_app_window(url: &str) {
+fn launch_app_window(url: &str) -> Option<Child> {
     let edge_paths = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ];
     for exe in edge_paths {
         if Path::new(exe).exists()
-            && std::process::Command::new(exe)
+            && let Ok(child) = std::process::Command::new(exe)
                 .arg(format!("--app={url}"))
                 .arg("--window-size=1020,720")
                 .spawn()
-                .is_ok()
         {
-            return;
+            return Some(child);
         }
     }
     #[cfg(windows)]
     {
         let _ = crate::win::open_url(url);
     }
+    None
 }

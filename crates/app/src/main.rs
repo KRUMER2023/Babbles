@@ -208,7 +208,7 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
     let mut command_buffer: Vec<String> = Vec::new();
     let mut pill_reset_at: Option<Instant> = None;
     let mut last_target_hwnd = 0_u64;
-    let mut settings_rx: Option<mpsc::Receiver<Config>> = None;
+    let mut settings_handle: Option<babbles_platform::settings_web::SettingsHandle> = None;
     eprintln!(
         "[babbles] running with pill & tray. Hold {} (PTT), press {} (Toggle), {} (Command), Esc (Cancel).",
         cfg.hotkeys.push_to_talk, cfg.hotkeys.toggle, cfg.hotkeys.command
@@ -226,8 +226,8 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
         }
 
         let mut clear_settings = false;
-        if let Some(rx) = settings_rx.as_ref() {
-            match rx.try_recv() {
+        if let Some(handle) = settings_handle.as_ref() {
+            match handle.rx.try_recv() {
                 Ok(new_cfg) => {
                     if let Err(e) = save_config_atomic(&config_path(), &new_cfg) {
                         eprintln!("[babbles] failed to save settings: {e}");
@@ -251,15 +251,15 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
             }
         }
         if clear_settings {
-            settings_rx = None;
+            settings_handle = None;
         }
 
         while let Ok(action) = ui_rx.try_recv() {
             match action {
                 UiAction::OpenSettings => {
                     eprintln!("[babbles] opening modern settings UI");
-                    if settings_rx.is_none() {
-                        settings_rx = Some(babbles_platform::settings_web::open_settings_web(
+                    if settings_handle.is_none() {
+                        settings_handle = Some(babbles_platform::settings_web::open_settings_web(
                             cfg.clone(),
                             list_input_devices(),
                         ));
@@ -315,6 +315,9 @@ fn run_windows(mut cfg: Config, model_path: PathBuf, vad_path: PathBuf) {
                     eprintln!("[babbles] reduced_motion={}", cfg.ui.reduced_motion);
                 }
                 UiAction::Quit => {
+                    if let Some(handle) = settings_handle.take() {
+                        handle.close();
+                    }
                     let _ = eng_tx.send(EngineMsg::Shutdown);
                     return;
                 }
